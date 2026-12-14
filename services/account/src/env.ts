@@ -6,6 +6,7 @@ export const accountEnvSchema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   DATABASE_URL: z.string().min(1),
+  JWT_SECRET: z.string().min(32),
 });
 
 export type AccountEnv = z.infer<typeof accountEnvSchema>;

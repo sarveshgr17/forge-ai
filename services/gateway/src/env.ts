@@ -6,6 +6,11 @@ export const gatewayEnvSchema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   REDIS_URL: z.string().min(1),
+  JWT_SECRET: z.string().min(32),
+  ACCOUNT_URL: z.string().url(),
+  WORKSPACE_URL: z.string().url(),
+  INTELLIGENCE_URL: z.string().url(),
+  WEB_ORIGIN: z.string().min(1),
 });
 
 export type GatewayEnv = z.infer<typeof gatewayEnvSchema>;

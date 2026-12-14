@@ -170,7 +170,7 @@ These bind every phase. A plan that breaks one MUST say why, and the human must 
 | HTTP services | Fastify 5 + `fastify-type-provider-zod` |
 | Validation | zod |
 | Database | Postgres 16, `pg` (`node-postgres`), Drizzle ORM + drizzle-kit migrations |
-| Auth | `jose` (HS256 JWT), `bcrypt` |
+| Auth | `jose` (HS256 JWT), `bcryptjs` |
 | LLM | Vercel AI SDK (`ai`) + OpenRouter provider |
 | Messaging | Redpanda (Kafka API) + `kafkajs` |
 | Object storage | MinIO (`cgr.dev/chainguard/minio` + `cgr.dev/chainguard/minio-client` pinned by digest; official images removed from Docker Hub/Quay) + `@aws-sdk/client-s3` |
@@ -198,7 +198,7 @@ Exact library versions are pinned in `package.json` at Phase 0 and changed only 
 - A missing or invalid variable stops the process with exit code 1 and a message naming the variable.
 - Each service has a `.env.example` listing every variable with a safe local value.
 
-Common variables: `PORT`, `LOG_LEVEL`, `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `KAFKA_BROKERS`, `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` (= `projects`), `RUNNER_S3_ENDPOINT`, `RUNNER_S3_ACCESS_KEY`, `RUNNER_S3_SECRET_KEY`, `JWT_SECRET` (gateway and account only), `ACCOUNT_URL`, `WORKSPACE_URL`, `INTELLIGENCE_URL`, `WEB_ORIGIN`, `PREVIEW_DOMAIN`, `RUNNER` (`docker` | `kubernetes`), `DOCKER_NETWORK`, `VITE_HMR_CLIENT_PORT`, `OPENROUTER_API_KEY`, `MODEL`, `LLM_MOCK_SCRIPT` (optional, intelligence only; intelligence MUST exit 1 on startup if set while `NODE_ENV=production`), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` (Phase 8).
+Common variables: `PORT`, `LOG_LEVEL`, `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `KAFKA_BROKERS`, `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` (= `projects`), `RUNNER_S3_ENDPOINT`, `RUNNER_S3_ACCESS_KEY`, `RUNNER_S3_SECRET_KEY`, `JWT_SECRET` (gateway and account only; validated as at least 32 characters), `ACCOUNT_URL`, `WORKSPACE_URL`, `INTELLIGENCE_URL`, `WEB_ORIGIN`, `PREVIEW_DOMAIN`, `RUNNER` (`docker` | `kubernetes`), `DOCKER_NETWORK`, `VITE_HMR_CLIENT_PORT`, `OPENROUTER_API_KEY`, `MODEL`, `LLM_MOCK_SCRIPT` (optional, intelligence only; intelligence MUST exit 1 on startup if set while `NODE_ENV=production`), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` (Phase 8).
 
 ### 6.2 Error shape
 
@@ -487,7 +487,7 @@ Gateway uses one catch-all `/api/*` route with `@fastify/reply-from` that picks 
 |---|---|---|
 | account | GET /internal/users/:id/plan | `{ planCode, dailyTokenLimit, maxProjects }` |
 | account | GET /internal/users/lookup?email= | `{ id, name, email }` or 404 `USER_NOT_FOUND` |
-| account | GET /internal/users?ids=1,2,3 | `[{ id, name, email }]` |
+| account | GET /internal/users?ids=1,2,3 | `[{ id, name, email }]` (missing ids skipped; empty, malformed, or >100 ids → 400 `VALIDATION_FAILED`) |
 | workspace | GET /internal/projects/:id/role?userId= | `{ role: Role \| null }` (null when not a member or project deleted) |
 | workspace | GET /internal/projects/:id/tree | `{ paths: string[] }` sorted |
 | workspace | GET /internal/projects/:id/file?path= | `{ path, content }` or 404 `FILE_NOT_FOUND` |
@@ -710,7 +710,7 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 - **AUTH-3 Tokens.** HS256, claims `{ sub, email }`, 7-day expiry, signed with `JWT_SECRET`. AC: a token with a bad signature or past `exp` is rejected by the gateway.
 - **AUTH-4 Profile.** `GET /auth/me` returns user, plan and subscription. AC: matches §8.1.
 - **AUTH-5 Plans.** FREE and PRO seeded with §7.1 values. AC: migration test reads both.
-- **AUTH-6 Password safety.** bcrypt cost 10; the hash never leaves the service; passwords never appear in logs. AC: a log capture during signup contains no password.
+- **AUTH-6 Password safety.** `bcryptjs` cost 10 (pure JS, same API and hash format as `bcrypt`); the hash never leaves the service; passwords never appear in logs. AC: a log capture during signup contains no password.
 - **AUTH-7 Internal user routes.** Plan, lookup by email, and batch by ids (§8.3). AC: lookup of an unknown email → 404 `USER_NOT_FOUND`.
 
 ### 13.3 Gateway (GW)
@@ -720,7 +720,7 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 - **GW-3 Identity header.** Removes any client `x-user-id` and sets it from `sub`. AC: a request with a forged header reaches the upstream with the token's user id.
 - **GW-4 Internal blocked.** AC: `/api/internal/anything` → 404.
 - **GW-5 Streaming.** SSE responses pass through unbuffered and uncompressed; chat routes have a 300 s (`headersTimeout`/`bodyTimeout`) timeout. AC: against a real listening gateway/upstream server (not `fastify.inject`), a test upstream sending 3 chunks 200 ms apart arrives at the client as 3 separate chunks.
-- **GW-6 Rate limit.** 120 requests per minute per IP (10 per minute for `/auth/*`), Redis store, `trustProxy: true`, returning the §6.2 `RATE_LIMITED` body. AC: the 121st request in a minute → 429 `RATE_LIMITED` in §6.2 shape.
+- **GW-6 Rate limit.** 120 requests per minute per IP across `/api/*` (10 per minute for `POST /api/auth/signup` and `POST /api/auth/login` in a separate Redis key bucket; `/health` and `/livez` exempt), Redis store, `trustProxy: true`, returning the §6.2 `RATE_LIMITED` body. AC: the 121st request in a minute → 429 `RATE_LIMITED` in §6.2 shape (and 11th `POST /api/auth/login` → 429 `RATE_LIMITED`).
 - **GW-7 CORS** for `WEB_ORIGIN` only. AC: another origin gets no CORS headers.
 - **GW-8 Request id** set when missing and forwarded (§6.4). AC: upstream receives `x-request-id`.
 
@@ -926,6 +926,10 @@ Each phase ends with its exit gate shown working. The next phase starts only aft
 | 2026-12-14 | v1.1 (Phase 0 stack 2) | Specify `pg` (`node-postgres`) with Drizzle, `tsx` for dev, `tsc` for build, and `--env-file-if-exists` (no `dotenv`) in `§5` |
 | 2026-12-15 | v1.1 (Phase 0 stack 3) | Use `cgr.dev/chainguard/minio` and `cgr.dev/chainguard/minio-client` pinned by digest (`§5`, `§11.4`, `§11.5`) because official MinIO images were removed from Docker Hub and Quay |
 | 2026-12-15 | v1.1 (Phase 0 FND-2) | Update `FND-2` AC to verify bucket and `runner` readonly user via `mc ls` and `mc admin user info` |
+| 2026-12-15 | v1.1 (Phase 1 auth 1) | Switch `bcrypt` to pure-JS `bcryptjs` (`§5`, `AUTH-6`) so Alpine images need no native build tools |
+| 2026-12-15 | v1.1 (Phase 1 env) | Require `JWT_SECRET` ≥ 32 characters in `account` and `gateway` env schemas (`§6.1`) |
+| 2026-12-15 | v1.1 (Phase 1 gw) | Scope `GW-6` 10/min bucket to `POST /api/auth/signup` and `POST /api/auth/login`, exempt `/health` and `/livez`, and use separate Redis keys |
+| 2026-12-15 | v1.1 (Phase 1 internal) | Define `GET /internal/users?ids=` missing-id skip and 400 `VALIDATION_FAILED` on empty/malformed/>100 ids (`§8.3`) |
 
 Open questions (decide before the phase that needs them):
 

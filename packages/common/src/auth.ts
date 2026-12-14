@@ -38,7 +38,7 @@ function authPluginImpl(
   app.decorateRequest("userId", 0);
 
   app.addHook("onRequest", async (request) => {
-    if (isSkippedRoute(request.method, request.url, publicRoutes)) {
+    if (!request.routeOptions?.url || isSkippedRoute(request.method, request.url, publicRoutes)) {
       return;
     }
 

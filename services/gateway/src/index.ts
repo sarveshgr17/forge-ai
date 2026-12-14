@@ -12,6 +12,12 @@ redis.on("error", () => {});
 
 const app = buildApp({
   logLevel: env.LOG_LEVEL,
+  redis,
+  jwtSecret: env.JWT_SECRET,
+  accountUrl: env.ACCOUNT_URL,
+  workspaceUrl: env.WORKSPACE_URL,
+  intelligenceUrl: env.INTELLIGENCE_URL,
+  webOrigin: env.WEB_ORIGIN,
   checkRedis: async () => (await redis.ping()) === "PONG",
 });
 
