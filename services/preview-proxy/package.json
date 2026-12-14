@@ -1,0 +1,18 @@
+{
+  "name": "@forge/preview-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.typecheck.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "dev": "node --watch --env-file-if-exists=.env --import tsx src/index.ts"
+  },
+  "dependencies": {
+    "@forge/common": "workspace:*",
+    "ioredis": "6.2.0",
+    "zod": "3.25.76"
+  }
+}

@@ -11,7 +11,7 @@
 - Build only the current phase's requirements. Do not start later phases.
 - Follow the principles in §3 and the stack in §5. Do not add libraries, layers or services that the spec does not name.
 - Every request body, response and event is a zod schema in `packages/common`, and types are inferred from it.
-- Write tests first. Each test name starts with its requirement id, e.g. `PRJ-4 refuses a 4th project on FREE`.
+- Write tests first. Each requirement id with non-manual acceptance criteria appears in at least one test name, starting with its requirement id, e.g. `PRJ-4 refuses a 4th project on FREE`.
 - Never call a real LLM in tests; use the AI SDK mock model.
 - Never commit secrets or print them in logs.
 

@@ -1,6 +1,6 @@
 # Forge: System Specification
 
-Version 1.0 · 2026-12-14 · Owner: Siz
+Version 1.1 · 2026-12-14 · Owner: Siz
 
 Forge is a TypeScript clone of Lovable: a user describes an app in chat, an LLM writes the React code, and a live preview updates as the files are written. This document is the single source of truth for what Forge does and how it is built. Code that disagrees with it is a bug, or a spec change that has not been made yet.
 
@@ -14,7 +14,7 @@ These instructions are for the coding agent and for any human working on Forge.
 2. **Build only the current phase.** §17 lists each phase and its requirement ids. Don't implement requirements from later phases, even when it looks easy.
 3. **The spec wins.** If the code needs to differ from the spec (a better design, a missing case, a contradiction), stop and propose a change to `spec.md` first. Make the change only after the human approves it. Then add a line to the change log in §19.
 4. **Keywords.** MUST = required. SHOULD = expected unless there is a written reason. MAY = optional.
-5. **Traceability.** Every requirement id (for example `AUTH-2`) appears in at least one test name. Commit messages name the phase and the ids, for example `phase-2: FILE-1..FILE-4`.
+5. **Traceability.** Every requirement id with non-manual acceptance criteria (for example `AUTH-2`) appears in at least one automated test name; manual-only ids appear in the phase walkthrough. Commit messages name the phase and the ids, for example `phase-2: FILE-1..FILE-4`.
 6. **Done means:** every acceptance criterion of the phase's requirements has a passing automated test (or a written manual check where §16 allows one), `pnpm build && pnpm typecheck && pnpm lint && pnpm test` passes, and the phase's exit gate in §17 is shown working.
 
 ---
@@ -140,9 +140,10 @@ These bind every phase. A plan that breaks one MUST say why, and the human must 
 ├─ AGENTS.md                    agent rules (points here)
 ├─ package.json, pnpm-workspace.yaml, turbo.json, tsconfig.base.json
 ├─ packages/common/src/
-│  ├─ index.ts
+│  ├─ index.ts                                     (browser-safe export: enums, errors, paths, schemas)
+│  ├─ server.ts                                    (server-only export: env, auth, logger, http)
 │  ├─ errors.ts  env.ts  auth.ts  logger.ts  http.ts
-│  ├─ enums.ts
+│  ├─ enums.ts  paths.ts
 │  ├─ account.ts  workspace.ts  intelligence.ts   (zod schemas per API)
 │  └─ events.ts                                    (Kafka event schemas)
 ├─ services/{gateway,account,workspace,intelligence,preview-proxy}/
@@ -151,9 +152,9 @@ These bind every phase. A plan that breaks one MUST say why, and the human must 
 │  ├─ Dockerfile
 │  └─ .env.example
 ├─ services/workspace/template/   starter app (§11.1)
-├─ apps/web/
+├─ apps/web/  (Dockerfile, nginx.conf for K8s/prod)
 ├─ infra/docker-compose.yml, infra/postgres-init.sql
-├─ k8s/  (base/, infra/, services/, kind-config.yaml, kustomization.yaml)
+├─ k8s/  (base/, infra/, services/, runner/Dockerfile, kind-config.yaml, kustomization.yaml)
 ├─ e2e/
 └─ .github/workflows/
 ```
@@ -164,17 +165,17 @@ These bind every phase. A plan that breaks one MUST say why, and the human must 
 
 | Concern | Choice |
 |---|---|
-| Runtime | Node.js 20 LTS, TypeScript 5 strict, ESM |
+| Runtime | Node.js 24 LTS, TypeScript 5 strict, ESM (dev: `tsx`; build: `tsc`; `.env`: Node `--env-file-if-exists`, no `dotenv`) |
 | Monorepo | pnpm workspaces + Turborepo |
 | HTTP services | Fastify 5 + `fastify-type-provider-zod` |
 | Validation | zod |
-| Database | Postgres 16, Drizzle ORM + drizzle-kit migrations |
+| Database | Postgres 16, `pg` (`node-postgres`), Drizzle ORM + drizzle-kit migrations |
 | Auth | `jose` (HS256 JWT), `bcrypt` |
 | LLM | Vercel AI SDK (`ai`) + OpenRouter provider |
 | Messaging | Redpanda (Kafka API) + `kafkajs` |
-| Object storage | MinIO + `@aws-sdk/client-s3` |
+| Object storage | MinIO (`cgr.dev/chainguard/minio` + `cgr.dev/chainguard/minio-client` pinned by digest; official images removed from Docker Hub/Quay) + `@aws-sdk/client-s3` |
 | Cache, routes, locks | Redis 7 + `ioredis` |
-| Gateway proxying | `@fastify/http-proxy`, `@fastify/rate-limit`, `@fastify/cors` |
+| Gateway proxying | `@fastify/reply-from`, `@fastify/rate-limit`, `@fastify/cors` |
 | Preview proxy | `http-proxy` + `ioredis` |
 | Local runners | `dockerode` |
 | Kubernetes runners | `@kubernetes/client-node` |
@@ -197,7 +198,7 @@ Exact library versions are pinned in `package.json` at Phase 0 and changed only 
 - A missing or invalid variable stops the process with exit code 1 and a message naming the variable.
 - Each service has a `.env.example` listing every variable with a safe local value.
 
-Common variables: `PORT`, `LOG_LEVEL`, `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `KAFKA_BROKERS`, `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` (= `projects`), `JWT_SECRET` (gateway and account only), `ACCOUNT_URL`, `WORKSPACE_URL`, `INTELLIGENCE_URL`, `WEB_ORIGIN`, `PREVIEW_DOMAIN`, `RUNNER` (`docker` | `kubernetes`), `OPENROUTER_API_KEY`, `MODEL`.
+Common variables: `PORT`, `LOG_LEVEL`, `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `KAFKA_BROKERS`, `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` (= `projects`), `RUNNER_S3_ENDPOINT`, `RUNNER_S3_ACCESS_KEY`, `RUNNER_S3_SECRET_KEY`, `JWT_SECRET` (gateway and account only), `ACCOUNT_URL`, `WORKSPACE_URL`, `INTELLIGENCE_URL`, `WEB_ORIGIN`, `PREVIEW_DOMAIN`, `RUNNER` (`docker` | `kubernetes`), `DOCKER_NETWORK`, `VITE_HMR_CLIENT_PORT`, `OPENROUTER_API_KEY`, `MODEL`, `LLM_MOCK_SCRIPT` (optional, intelligence only; intelligence MUST exit 1 on startup if set while `NODE_ENV=production`), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` (Phase 8).
 
 ### 6.2 Error shape
 
@@ -353,11 +354,13 @@ Both plans are seeded by a migration.
 | id | bigint identity | PK |
 | project_id, user_id | bigint | FK chat_sessions |
 | role | enum `USER`, `ASSISTANT` | |
-| content | text | USER: the prompt. ASSISTANT: the full raw reply text, set when the stream ends |
+| content | text | USER: the prompt. ASSISTANT: `""` while STREAMING, updated to the full raw reply text (or partial text on FAILED) when the stream ends |
 | status | enum `STREAMING`, `COMPLETE`, `FAILED` | USER rows are always COMPLETE |
 | prompt_tokens, completion_tokens | int | ASSISTANT only, null until COMPLETE |
 | first_token_ms | int | ASSISTANT only |
 | created_at | timestamptz | |
+
+The `chat_sessions` row for `(project_id, user_id)` is upserted (`ON CONFLICT DO NOTHING`) before inserting `chat_messages`.
 
 **chat_events**
 
@@ -375,7 +378,7 @@ Both plans are seeded by a migration.
 | error | text | FILE_EDIT when FAILED |
 | created_at, updated_at | timestamptz | |
 
-The THOUGHT event has `seq = 0` and content `Thought for {n}s`, where n = first_token_ms / 1000 rounded down. It is inserted when the stream ends; streamed events start at `seq = 1`.
+When the stream completes normally, a THOUGHT event is inserted with `seq = 0` and content `Thought for {n}s` (`n = Math.floor(first_token_ms / 1000)`) and emitted as an SSE `event` before `done`; streamed events start at `seq = 1`. On provider failure before the first token, no THOUGHT event is created.
 
 **outbox**
 
@@ -450,8 +453,9 @@ The browser calls `/api/...`; services receive the path without `/api`. "Role" m
 | DELETE /projects/:id/preview | EDITOR | | 204 |
 
 `Project = { id, name, ownerId, role, createdAt, updatedAt }` where `role` is the caller's role.
-`TreeNode = { name, path, type: "file" | "dir", children?: TreeNode[] }`, directories first, then files, each sorted by name.
-`Preview = { status: "STOPPED" | "STARTING" | "RUNNING" | "FAILED", url: string | null, lastError: string | null }`.
+`TreeNode = { name, path, type: "file" | "dir", children?: TreeNode[] }`, directories first, then files, each sorted by name; directory `path` has no trailing slash.
+`Preview = { status: "STOPPED" | "STARTING" | "RUNNING" | "FAILED", url: string | null, lastError: string | null }`. `GET /projects/:id/preview` returns `{ status: "STOPPED", url: null, lastError: null }` when no `previews` row exists.
+`PATCH`/`DELETE /projects/:id/members/:userId` for a non-member returns 404 `USER_NOT_FOUND`; `DELETE /projects/:id/files/content` for a missing path returns 404 `FILE_NOT_FOUND`.
 
 **Intelligence**
 
@@ -462,7 +466,7 @@ The browser calls `/api/...`; services receive the path without `/api`. "Role" m
 | GET /usage/today | Auth | | 200 `{ used, limit, resetsAt }` |
 
 `ChatMessage = { id, role, content, status, createdAt, events: ChatEvent[] }`; for USER messages `events` is empty.
-`ChatEvent = { id, seq, type, status, filePath?, content, metadata?, error? }`.
+`ChatEvent = { id, seq, type, status, filePath: string | null, content, metadata: Record<string, unknown> | null, error: string | null }`.
 
 ### 8.2 Gateway routing
 
@@ -474,6 +478,8 @@ The browser calls `/api/...`; services receive the path without `/api`. "Role" m
 | `/internal/*` | never forwarded: 404 |
 
 Public without a token: `POST /auth/signup`, `POST /auth/login`, `GET /billing/plans`, `POST /billing/webhook`. Everything else needs `Authorization: Bearer <jwt>`.
+
+Gateway uses one catch-all `/api/*` route with `@fastify/reply-from` that picks the upstream from the table above and strips `/api`, enables `trustProxy: true`, configures `@fastify/rate-limit` `errorResponseBuilder` to emit `§6.2` `RATE_LIMITED`, and sets 300 s `headersTimeout`/`bodyTimeout` on chat routes.
 
 ### 8.3 Internal routes
 
@@ -546,7 +552,7 @@ Headers: `request-id`. Consumers MUST parse with the schema; an invalid message 
 
 1. Intelligence writes the FILE_EDIT chat event (PENDING, new `saga_id`) and the outbox row in one transaction.
 2. The relay polls every 500 ms for `sent_at IS NULL` rows ordered by `id`, publishes them, and sets `sent_at`. A publish failure leaves the row for the next poll.
-3. Workspace, per message: `INSERT INTO processed_events ... ON CONFLICT (saga_id) DO NOTHING RETURNING`. If no row was inserted, it is a duplicate: re-send the stored outcome and do nothing else. Otherwise save the file (§6.6 checks, 200 KB limit), update `processed_events` with the outcome, and send the response.
+3. Workspace, per message: first query `processed_events` by `saga_id`; if present, re-send the stored outcome and return. Otherwise validate (§6.6, 200 KB limit) and upload to MinIO (when valid), then in one DB transaction upsert `project_files` (on success) and `INSERT INTO processed_events ... ON CONFLICT (saga_id) DO NOTHING RETURNING` (if conflict, roll back and re-send the existing row). After commit, publish the response.
 4. Intelligence, per response: update the chat event only while it is PENDING (`CONFIRMED` on success; `FAILED` with `error` otherwise).
 5. Sweeper (intelligence, every 30 s): FILE_EDIT events PENDING for more than 2 minutes become FAILED with error `TIMEOUT`.
 
@@ -558,7 +564,7 @@ Headers: `request-id`. Consumers MUST parse with the schema; an invalid message 
 
 - Vercel AI SDK `streamText`, OpenRouter provider, model id from `MODEL`.
 - Max 5 steps (tool round trips), max 16,000 output tokens, temperature 0.2.
-- Messages: the system prompt (§10.2), then the last 10 messages of this user's chat in this project (USER prompts and ASSISTANT replies, oldest first), then the new prompt.
+- Messages: the system prompt (§10.2), then the last 10 completed messages (`USER` and `COMPLETE` `ASSISTANT` rows) of this user's chat in this project (oldest first), then the new prompt.
 
 ### 10.2 System prompt contract
 
@@ -567,22 +573,21 @@ The prompt lives in `services/intelligence/src/prompt.ts`. It MUST tell the mode
 - Stack of the generated app: React 18, TypeScript, Vite 5, Tailwind 3. No backend, no new npm packages except `lucide-react` and `react-router-dom`, which the template already includes.
 - The project's current file tree, appended as `---- FILE_TREE ----` followed by one path per line.
 - To read a file with the `read_files` tool before changing it.
-- To answer using only these tags, in this order: a `<message phase="start">`, any `<tool>` notes, a `<message phase="planning">` naming the files it will write, the `<file>` blocks, and a final `<message phase="completed">`.
+- To answer using only `<message>` and `<file>` tags, in this order: a `<message phase="start">`, a `<message phase="planning">` naming the files it will write, the `<file>` blocks, and a final `<message phase="completed">`.
 - To output each file's complete content once, with no placeholders, no "rest unchanged" comments, and no markdown fences inside `<file>`.
 
-### 10.3 Tags
+### 10.3 Tags and tool events
 
 | Tag | Attributes | Becomes |
 |---|---|---|
 | `<message phase="start \| planning \| completed">…</message>` | phase | MESSAGE event, content = inner markdown |
-| `<tool args="a.tsx,b.tsx">…</tool>` | args | TOOL_LOG event, metadata.paths = split args |
-| `<file path="src/App.tsx">…</file>` | path | FILE_EDIT event |
+| `<file path="src/App.tsx">…</file>` | path | `file_start` SSE on opening tag; FILE_EDIT event on closing tag |
 
-Text outside tags is streamed to the browser as `text` but not stored as an event.
+`TOOL_LOG` events (`metadata: { paths }`, `content: "Read {n} files"`) are created and stored when the `read_files` tool executes, not from tags. Prose reaches the browser only as `MESSAGE` events; any text outside tags is ignored and not streamed.
 
 ### 10.4 Streaming parser
 
-- `createTagParser(onEvent)` returns `push(chunk)` and `end()`. It keeps a buffer and emits an event for each complete `<message|tool|file …>…</…>` block, removing it from the buffer.
+- `createTagParser(onEvent, onFileStart?)` returns `push(chunk)` and `end()`. It keeps a buffer, calls `onFileStart(path)` as soon as a complete `<file path="…">` opening tag is parsed (unless the path is invalid per §6.6 or it is past the 20th `<file>` in the reply; those only produce the FAILED `FILE_EDIT` event), and emits an event for each complete `<message|file …>…</…>` block, removing it from the buffer.
 - It works no matter where chunks are split (inside a tag name, an attribute or the content).
 - File content: remove exactly one leading and one trailing newline; keep all other whitespace.
 - A `<file>` with an invalid path (§6.6), over 200 KB, or past the 20th file in one reply becomes a FILE_EDIT event with status FAILED and an error, and is never sent for saving.
@@ -596,8 +601,8 @@ Response headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, 
 | type | Fields | When |
 |---|---|---|
 | `start` | `messageId` | right after the assistant message row is created |
-| `text` | `delta` | each text chunk from the model |
-| `event` | `ChatEvent` | each parsed event, after it is stored |
+| `file_start` | `path` | when a valid `<file>` opening tag (within the 20-file limit) is parsed |
+| `event` | `ChatEvent` | each parsed, tool-created, or end-of-stream (`THOUGHT`) event, after it is stored |
 | `done` | `messageId`, `usage: { promptTokens, completionTokens }` | stream finished and saved |
 | `error` | `code`, `message` | anything fails after the stream started |
 
@@ -635,32 +640,32 @@ interface PreviewRunner {
 ### 11.3 Lifecycle
 
 1. `POST /projects/:id/preview`: if the preview is RUNNING and `isAlive`, refresh the route TTL and return it. If STARTING, return it. Otherwise set STARTING, return 202, and start in the background.
-2. Start: the runner gets the files and starts Vite. Readiness = `GET http://{target}/` returns any HTTP status, polled every 2 s for up to 90 s.
-3. Ready: write `route:project-{id}.{PREVIEW_DOMAIN without its port}` → target (6 h TTL), set RUNNING with `url = http://project-{id}.{PREVIEW_DOMAIN}`.
+2. Start: the runner gets the files and starts Vite. Readiness = `GET http://{target}/` returns any HTTP status, polled every 2 s for up to 90 s. Abort early and set FAILED if the runner process/container exits.
+3. Ready: re-check that the preview is still STARTING (and the project is not deleted); if STOPPED or deleted, stop the runner and discard. Otherwise write `route:project-{id}.{PREVIEW_DOMAIN without its port}` → target (6 h TTL), `SET lastseen:{host} {now}` with a 1 h TTL, and set RUNNING with `url = http://project-{id}.{PREVIEW_DOMAIN}`.
 4. Not ready in 90 s, or a start error: set FAILED with `last_error`, stop the runner.
 5. `DELETE`: stop the runner, delete the route, set STOPPED.
+6. Reaper (workspace, every 5 min): for each RUNNING preview whose `lastseen` is missing or older than 30 min, stop it and set STOPPED (applies to both Docker and Kubernetes runners).
 
 ### 11.4 Docker runner (local)
 
-- `node:20-alpine` container named `forge-preview-{projectId}` on the compose network, plus a `minio/mc` sidecar sharing a volume at `/app`.
-- The sidecar runs `mc mirror` once, then `mc mirror --watch` from `projects/{projectId}/` into `/app`.
-- The runner runs `npm install` then `npm run dev -- --host 0.0.0.0 --port 5173`.
-- Target = the container's IP on the compose network, port 5173.
+- `node:24-alpine` container named `forge-preview-{projectId}` on `DOCKER_NETWORK`, plus a `cgr.dev/chainguard/minio-client` (or `cgr.dev/chainguard/minio` when `/bin/sh` is needed) sidecar pinned by digest sharing two volumes: `/app` and `/sync`.
+- The sidecar runs `mc mirror --exclude "node_modules/*"` once, writes `/sync/ready`, then runs `mc mirror --watch --remove --exclude "node_modules/*"` from `projects/{projectId}/` into `/app`.
+- The runner waits for `/sync/ready`, then runs `npm install` and `npm run dev -- --host 0.0.0.0 --port 5173`.
+- Target = the container's IP on `DOCKER_NETWORK`, port 5173. `stop()` removes both containers and the shared volumes.
 
 ### 11.5 Kubernetes runner
 
-- Warm pool: a Deployment `runner-pool` in namespace `forge-previews`, 3 replicas, label `status=idle`. Each pod has a `runner` container (`node:20-alpine`, `sleep infinity`, limits 1 GiB / 500m), a `syncer` container (`minio/mc`, `sleep infinity`), an init container that pre-installs the template's dependencies into `/node-cache`, and `automountServiceAccountToken: false`.
-- Claim: list pods with `status=idle`; for each, try `SET claim:pod:{name} {projectId} NX EX 60`; the first success wins. Then patch labels to `status=busy, project-id={id}`. Removing `status=idle` takes the pod out of the Deployment's selector, so the Deployment starts a replacement. No idle pod → 503 `NO_RUNNER_CAPACITY`.
-- Start: exec in `syncer`: initial mirror then `--watch` in the background. Exec in `runner`: copy `/node-cache/node_modules`, `npm install`, `npm run dev` in the background.
+- Warm pool: a Deployment `runner-pool` in namespace `forge-previews`, 3 replicas, label `status=idle`. Each pod has a `runner` container built from `k8s/runner/Dockerfile` (`node:24-alpine` with the template's dependencies preinstalled in `/node-cache`, `sleep infinity`, limits 1 GiB / 500m), a `syncer` container (`cgr.dev/chainguard/minio` / `cgr.dev/chainguard/minio-client` pinned by digest, `sleep infinity`), two shared `emptyDir` volumes at `/app` and `/sync`, and `automountServiceAccountToken: false`.
+- Claim: list pods with `status=idle`, filtered to `status.phase === "Running"`, Ready, and no `deletionTimestamp`; for each, try `SET claim:pod:{name} {projectId} NX EX 60`; the first success wins. Then patch labels to `status=busy, project-id={id}`. Removing `status=idle` takes the pod out of the Deployment's selector, so the Deployment starts a replacement. No idle pod → 503 `NO_RUNNER_CAPACITY`.
+- Start: `exec` in `syncer` runs initial `mc mirror --exclude "node_modules/*"` to completion, writes `/sync/ready`, then runs `mc mirror --watch --remove --exclude "node_modules/*"` in the background. `exec` in `runner` waits for `/sync/ready`, copies `/node-cache/node_modules`, runs `npm install`, and starts `npm run dev` in the background.
 - Target = pod IP, port 5173.
 - Stop: delete the pod.
-- Reaper (workspace, every 5 min): for each RUNNING preview whose `lastseen` is missing or older than 30 min, stop it and set STOPPED.
 
 ### 11.6 Preview proxy
 
 - Reads the `Host` header, drops the port, looks up `route:{host}`.
 - Not found → 404 page "Preview not running".
-- Found → proxy HTTP and WebSocket upgrades to the target. On connection errors, retry every 2 s up to 10 times for the first request, then serve a "Starting…" HTML page that reloads itself every 5 s.
+- Found → proxy HTTP and WebSocket upgrades to the target. On connection errors for HTTP GET requests, retry up to 3 times (500 ms apart), then serve a "Starting…" HTML page that reloads every 5 s; on WebSocket upgrade connection errors, close the socket with 503.
 - On every request, `SET lastseen:{host} {now}` with a 1 h TTL.
 - It runs in the core namespace but only reads Redis and connects to runner targets.
 
@@ -676,7 +681,7 @@ interface PreviewRunner {
 
 Editor layout: chat panel on the left (about 35% width); on the right, tabs **Preview** and **Code**.
 
-- **Chat:** history loads on open. Sending a prompt disables the input until `done` or `error`. Streamed text renders as markdown. Each `event` renders as a card: MESSAGE as text, TOOL_LOG as "Read 2 files" with the paths, FILE_EDIT as the path plus a status badge (pending spinner, saved tick, failed with the error on hover), THOUGHT as small grey text.
+- **Chat:** history loads on open. Sending a prompt disables the input until `done` or `error`. Prose arrives as `MESSAGE` events (rendered as markdown) and `file_start` shows the active file being written; each `event` renders as a card: MESSAGE as markdown, TOOL_LOG as "Read 2 files" with the paths, FILE_EDIT as the path plus a status badge (pending spinner, saved tick, failed with the error on hover), THOUGHT as small grey text.
 - **Status updates:** while any FILE_EDIT is PENDING, poll `GET /projects/:id/chat` every 2 s and update badges. Stop when none are pending.
 - **Code tab:** file tree plus Monaco. Saving (button or Ctrl/Cmd+S) calls PUT. The tree and an open file refresh when a FILE_EDIT for that path becomes CONFIRMED. VIEWERs get a read-only editor.
 - **Preview tab:** "Start preview" button when STOPPED or FAILED (shows `lastError`); a spinner while STARTING (poll every 2 s); an iframe of `url` when RUNNING, with Reload and Open-in-new-tab buttons.
@@ -691,10 +696,10 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 
 ### 13.1 Foundation (FND)
 
-- **FND-1 Monorepo.** `pnpm install`, `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm test` work from a clean clone. AC: all five pass in CI on an empty change.
-- **FND-2 Local infrastructure.** `pnpm infra:up` starts Postgres (with `account_db`, `workspace_db`, `intelligence_db`), Redis, Redpanda + Console (8080), MinIO + console with bucket `projects`, all with health checks. `pnpm infra:down` stops them. AC *(manual)*: both consoles open; the bucket exists.
-- **FND-3 Health.** Every service has `GET /health` → 200 `{ status: "ok", service, checks: { [dependency]: "ok" | "fail" } }`, returning 503 when a dependency check fails. AC: test with a stopped dependency gives 503.
-- **FND-4 Error shape.** All services use the shared error handler (§6.2). AC: an invalid body returns 400 `VALIDATION_FAILED` in the shared shape; an unknown route returns 404 `NOT_FOUND`.
+- **FND-1 Monorepo.** `pnpm install`, `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm test` work from a clean clone. AC: all five commands succeed locally from a clean clone (and in CI once CI-1 is added in Phase 7).
+- **FND-2 Local infrastructure.** `pnpm infra:up` starts Postgres (with `account_db`, `workspace_db`, `intelligence_db`), Redis, Redpanda + Console (8080), MinIO + console, and a MinIO init job that creates bucket `projects` plus a `runner` user with MinIO's built-in `readonly` policy matching `RUNNER_S3_*`, all with health checks. `pnpm infra:down` stops them. AC *(manual)*: Redpanda Console opens; `mc ls` shows the `projects` bucket and `mc admin user info` shows the `runner` user with `readonly` policy.
+- **FND-3 Health.** Every service has `GET /health` → 200 `{ status: "ok", service, checks: { [dependency]: "ok" | "fail" } }` (returning 503 when a dependency check fails; gateway checks Redis only) and `GET /livez` → 200 `{ status: "ok", service }`. AC: test with a stopped dependency gives 503 on `/health` and 200 on `/livez`.
+- **FND-4 Error shape.** All HTTP API services (gateway, account, workspace, intelligence) use the shared error handler (§6.2). AC: an invalid body returns 400 `VALIDATION_FAILED` in the shared shape; an unknown route returns 404 `NOT_FOUND`.
 - **FND-5 Config.** Services use `loadEnv` (§6.1). AC: a missing `DATABASE_URL` exits 1 with a message naming it.
 - **FND-6 Dev mode.** `pnpm dev` runs every service and the web app in watch mode with their `.env` files. AC *(manual)*: editing a service restarts only that service.
 
@@ -714,8 +719,8 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 - **GW-2 JWT check** on every non-public route. AC: no token → 401; valid token → forwarded.
 - **GW-3 Identity header.** Removes any client `x-user-id` and sets it from `sub`. AC: a request with a forged header reaches the upstream with the token's user id.
 - **GW-4 Internal blocked.** AC: `/api/internal/anything` → 404.
-- **GW-5 Streaming.** SSE responses pass through unbuffered and uncompressed; chat routes have a 5-minute timeout. AC: a test upstream sending 3 chunks 200 ms apart arrives as 3 separate chunks.
-- **GW-6 Rate limit.** 120 requests per minute per IP (10 per minute for `/auth/*`), Redis store. AC: the 121st request in a minute → 429 `RATE_LIMITED`.
+- **GW-5 Streaming.** SSE responses pass through unbuffered and uncompressed; chat routes have a 300 s (`headersTimeout`/`bodyTimeout`) timeout. AC: against a real listening gateway/upstream server (not `fastify.inject`), a test upstream sending 3 chunks 200 ms apart arrives at the client as 3 separate chunks.
+- **GW-6 Rate limit.** 120 requests per minute per IP (10 per minute for `/auth/*`), Redis store, `trustProxy: true`, returning the §6.2 `RATE_LIMITED` body. AC: the 121st request in a minute → 429 `RATE_LIMITED` in §6.2 shape.
 - **GW-7 CORS** for `WEB_ORIGIN` only. AC: another origin gets no CORS headers.
 - **GW-8 Request id** set when missing and forwarded (§6.4). AC: upstream receives `x-request-id`.
 
@@ -725,13 +730,13 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 - **PRJ-2 Role matrix** per §1.3 and §8.4. AC: a table-driven test of every route × role (VIEWER, EDITOR, OWNER, non-member).
 - **PRJ-3 Members.** Invite by email (account lookup), change role, remove. The OWNER row can't be changed or removed. AC: invite unknown email → 404 `USER_NOT_FOUND`; invite existing member → 409 `ALREADY_MEMBER`; change OWNER → 409 `CANNOT_CHANGE_OWNER`; member list includes names and emails.
 - **PRJ-4 Plan limit.** Owned, non-deleted projects ≤ `maxProjects`. AC: a FREE user's 4th project → 403 `PROJECT_LIMIT_REACHED`.
-- **PRJ-5 Soft delete.** Sets `deleted_at`, stops any preview. AC: the project disappears from every member's list and its routes return 404; its rows and objects still exist.
+- **PRJ-5 Soft delete.** Sets `deleted_at` (and stops any active preview once Phase 5 is built). AC: the project disappears from every member's list and its routes return 404; its rows and objects still exist.
 
 ### 13.5 Files (FILE)
 
 - **FILE-1 Tree** per §8.1 `TreeNode` ordering. AC: nested folders render in the right order.
 - **FILE-2 Read, write, delete** files. Write = put object, then upsert `project_files`, then touch `projects.updated_at`. AC: a written file appears in the tree and in MinIO; delete removes both.
-- **FILE-3 Path rules** (§6.6) and the 200 KB limit. AC: `../x`, `/etc/passwd` after normalising, `a//b`, `node_modules/x`, `.env` → 400 `INVALID_PATH`; 201 KB → 413.
+- **FILE-3 Path rules** (§6.6) and the 200 KB limit. AC: `../x`, `//etc/passwd` after normalising, `a//b`, `node_modules/x`, `.env`, `.env.local` → 400 `INVALID_PATH`; `/src/App.tsx` normalises to `src/App.tsx`; 201 KB (over 204,800 bytes) → 413.
 - **FILE-4 Template seeding** (§11.1). AC *(manual + test)*: test checks all template paths exist after create; manually, the files run with `npm run dev`.
 - **FILE-5 Internal file routes** (§8.3). AC: tree and file routes return what PUT stored.
 
@@ -742,7 +747,7 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 - **AI-3 Output protocol.** System prompt per §10.2. AC: snapshot test of the prompt builder.
 - **AI-4 Streaming parser** per §10.4. AC: unit tests with the same reply split into 1-character chunks, random chunks, and one chunk give identical events; invalid path → FAILED event; 21st file → FAILED.
 - **AI-5 Early hand-off.** Each FILE_EDIT is stored and handed for saving as soon as its closing tag is parsed. AC: with a mock model that waits 1 s after the first `</file>`, the save request exists before `done`.
-- **AI-6 SSE format** per §10.5. AC: a client test reads `start`, at least one `text`, the `event`s, then `done`.
+- **AI-6 SSE format** per §10.5. AC: a client test reads `start`, at least one `event` (and `file_start` when a `<file>` is opened), then `done`.
 - **AI-7 Provider failure.** An LLM error mid-stream sends `error` (`UPSTREAM_UNAVAILABLE`), marks the assistant message FAILED, and keeps events already stored. AC: a mock model that throws after one file.
 
 ### 13.7 Chat history (HIST)
@@ -753,7 +758,7 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 
 ### 13.8 Usage (USE)
 
-- **USE-1 Daily limit** per §10.6. AC: with the limit set to 1,000 and usage at 1,000, the request → 429 with `resetsAt`; with a fake clock moved to the next IST day, the request is allowed.
+- **USE-1 Daily limit** per §10.6. AC: with the limit set to 1,000 and usage at 1,000, the request → 429 `USAGE_LIMIT_REACHED` whose `message` contains the ISO reset timestamp; with a fake clock moved to the next IST day, the request is allowed.
 - **USE-2 Usage endpoint.** AC: returns `{ used, limit, resetsAt }` matching Redis and the plan.
 
 ### 13.9 File-save saga (SAGA)
@@ -771,46 +776,46 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 - **PREV-1 Start** per §11.3. AC: on a new project, `POST` → 202 STARTING, then RUNNING within 60 s locally; the URL serves the starter page.
 - **PREV-2 Live sync.** AC *(manual + integration)*: saving `src/App.tsx` changes the preview within 5 s with no reload.
 - **PREV-3 Proxy** per §11.6, including WebSockets for HMR. AC: unknown host → 404; a known host proxies; the HMR socket connects.
-- **PREV-4 Reuse.** AC: a second `POST` while RUNNING returns the same runner and URL.
+- **PREV-4 Reuse.** AC: a second `POST` while RUNNING returns 200 (not 202) with the same URL, and DB/runner inspection confirms no new container/pod was created.
 - **PREV-5 Failure.** AC: a template with a broken `package.json` ends FAILED with `lastError` set, and the runner is removed.
-- **PREV-6 Stop.** AC: `DELETE` removes the runner and the route; the host then returns 404.
+- **PREV-6 Stop.** AC: `DELETE` (or soft-deleting the project) removes the runner and the route; the host then returns 404.
 
 ### 13.11 Web app (WEB)
 
 - **WEB-1 Auth pages and session** (§12). AC *(manual)*: signup → dashboard; reload stays logged in; logout clears it; an expired token sends you to login and back after login.
 - **WEB-2 Dashboard** with create, rename, delete, usage bar. AC *(manual)*: a VIEWER sees no rename or delete.
 - **WEB-3 Members dialog.** AC *(manual)*: owner invites by email and changes roles; errors from §8.5 show inline.
-- **WEB-4 Streaming chat.** Reads SSE with `fetch` and a stream reader (POST, so not `EventSource`). AC *(manual)*: text appears within 3 s; input is disabled until `done`.
+- **WEB-4 Streaming chat.** Reads SSE with `fetch` and a stream reader (POST, so not `EventSource`). AC *(manual)*: the first event (`MESSAGE` or `file_start`) arrives within 3 s; input is disabled until `done`.
 - **WEB-5 Event cards and status polling.** AC *(manual)*: badges move from pending to saved; a FAILED file shows its error.
 - **WEB-6 Code tab.** AC *(manual)*: an edit saved with Ctrl/Cmd+S shows in the preview within 5 s; an AI change to the open file refreshes it.
 - **WEB-7 Preview tab.** AC *(manual)*: all four states render as §12 says.
 
 ### 13.12 Kubernetes and CI (K8S, CI)
 
-- **K8S-1 One command.** `make up` creates a kind cluster with ingress-nginx, builds and loads images, and applies `k8s/` with kustomize. `make down` deletes it. AC *(manual)*: works on a fresh machine with Docker, kind, kubectl and make.
-- **K8S-2 Workloads.** Namespaces `forge-core` and `forge-previews`. Postgres, Redis, Redpanda and MinIO as StatefulSets with PVCs. Each service: Deployment (2 replicas for gateway, 1 for others), Service, readiness and liveness on `/health`, resource requests and limits, env from ConfigMap and Secret. AC *(manual)*: `kubectl get pods -n forge-core` all Ready.
+- **K8S-1 One command.** `make up` creates a kind cluster with ingress-nginx, builds and loads images (including `k8s/runner/Dockerfile`), and applies `k8s/` with kustomize. `make down` deletes it. AC *(manual)*: works on a fresh machine with Docker, kind, kubectl and make.
+- **K8S-2 Workloads.** Namespaces `forge-core` and `forge-previews`. Postgres, Redis, Redpanda and MinIO as StatefulSets with PVCs, plus a MinIO init Job that creates bucket `projects` and the `runner` user with MinIO's built-in `readonly` policy (`RUNNER_S3_*`). Each service and `web`: Deployment (2 replicas for gateway, 1 for others), Service, readiness on `/health` and liveness on `/livez`, resource requests and limits, env from ConfigMap and Secret. AC *(manual)*: `kubectl get pods -n forge-core` all Ready.
 - **K8S-3 Ingress.** `app.localtest.me` → web, with `/api` → gateway; `*.preview.localtest.me` → preview-proxy. AC *(manual)*: the core loop works at `http://app.localtest.me`.
-- **K8S-4 Secrets.** Generated by kustomize `secretGenerator` from a git-ignored `k8s/.env`. AC: no secret value in git (CI greps for `OPENROUTER_API_KEY=` with a value).
+- **K8S-4 Secrets.** Generated by kustomize `secretGenerator` from a git-ignored `k8s/.env`. AC: `k8s/.env` is git-ignored and no non-placeholder secret value exists in git (CI greps for real key prefixes like `sk-or-` and fails if `k8s/.env` is tracked).
 - **K8S-5 Kubernetes runner** per §11.5. AC *(manual)*: with a warm pool, the starter preview is RUNNING in under 20 s.
 - **K8S-6 Claim lock.** AC: 10 parallel starts against 10 idle pods claim 10 different pods (integration test against kind, or a unit test with a fake client and real Redis).
 - **K8S-7 Reaper.** AC: a preview with `lastseen` older than 30 min (fake clock) is stopped.
-- **K8S-8 Isolation.** NetworkPolicies: `forge-previews` pods may reach DNS, MinIO and the internet, and nothing else in the cluster; `automountServiceAccountToken: false`. AC *(manual)*: from a runner, `wget` to gateway, Postgres, Redis and the API server all fail; `npm install` still works.
+- **K8S-8 Isolation.** NetworkPolicies: `forge-previews` pods may reach DNS, MinIO and the internet, and nothing else in the cluster; `automountServiceAccountToken: false`. AC *(manual)*: first prove NetworkPolicy enforcement with a deny-all test policy; if it is not enforced by kind's default CNI, recreate the cluster with `disableDefaultCNI: true` and install Calico. From a runner, `wget` to gateway, Postgres, Redis and the API server all fail; `npm install` still works.
 - **K8S-9 RBAC.** Workspace's ServiceAccount has a Role in `forge-previews` only: pods get, list, watch, patch, delete; pods/exec create. AC *(manual)*: `kubectl auth can-i` checks in the README.
 - **K8S-10 Zero file loss.** AC *(manual)*: deleting the workspace pod mid-reply still saves every file once (SAGA-6 on the cluster).
 - **CI-1 Pull requests.** `ci.yml`: install with cache, then `turbo run lint typecheck test` for changed packages and their dependents. AC: a failing test fails the check; branch protection requires it.
-- **CI-2 Images.** `release.yml` on push to `main`: build and push only changed services to GHCR, tagged with the commit SHA and `latest`. AC: a web-only change builds only the web image.
+- **CI-2 Images.** `release.yml` on push to `main`: build and push only changed services (and `web`, plus the `k8s/runner/Dockerfile` runner image when `services/workspace/template/` or `k8s/runner/` changes) to GHCR, tagged with the commit SHA and `latest`. AC: a web-only change builds only the web image.
 
 ### 13.13 Operations (OPS)
 
 - **OPS-1 Tracing by request id** (§6.4) across HTTP and Kafka. AC: one request id finds the chat request, the outbox publish, the consumer save and the response in the logs.
 - **OPS-2 Graceful shutdown.** On SIGTERM: stop accepting requests, finish in-flight requests (up to 20 s), finish the current Kafka message and commit, stop the relay after its current batch, close pools, exit 0. AC: SIGTERM during a reply loses no file.
-- **OPS-3 End-to-end test.** `e2e/` runs against docker-compose with the LLM replaced by the AI SDK's mock model and a scripted reply: signup → create project → prompt → file CONFIRMED → preview serves the new text. AC: passes in CI.
+- **OPS-3 End-to-end test.** `e2e/` runs against docker-compose with `LLM_MOCK_SCRIPT` configuring the AI SDK's mock model and a scripted reply: signup → create project → prompt → file CONFIRMED → preview serves the new text. AC: passes in CI.
 
 ### 13.14 Billing (BILL), optional
 
 - **BILL-1 Checkout.** Creates a Razorpay test-mode subscription for PRO. AC: returns the ids the web checkout needs.
 - **BILL-2 Webhook.** Verifies the signature; idempotent by event id (`billing_events`); on activation sets the subscription to PRO ACTIVE with `current_period_end`; deletes the `plan:{userId}` cache. AC: a bad signature → 400; a replayed event changes nothing; limits change on the next request.
-- **BILL-3 Cancel.** Status CANCELED; PRO limits last until `current_period_end`, then FREE. AC: with a fake clock past the period end, `/auth/me` shows FREE.
+- **BILL-3 Cancel.** Status CANCELED; PRO limits last until `current_period_end`, after which any read of the user's plan (`GET /auth/me`, `GET /internal/users/:id/plan`) resolves to FREE (cached `plan:{userId}` limits may lag by up to the 5-minute TTL). AC: with a fake clock past the period end, `/auth/me` shows FREE.
 
 ---
 
@@ -819,19 +824,19 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 | Id | Requirement |
 |---|---|
 | NFR-1 | First SSE event (`start`) within 1 s of the request reaching intelligence, before the model is called |
-| NFR-2 | First model text within 3 s at p50 with the default model (depends on the provider; measured, not enforced in tests) |
+| NFR-2 | First event (`MESSAGE` or `file_start`) within 3 s at p50 with the default model (depends on the provider; measured, not enforced in tests) |
 | NFR-3 | Local preview start under 60 s; warm-pool preview start under 20 s |
 | NFR-4 | Preview update under 5 s after a file is CONFIRMED |
 | NFR-5 | CRUD API p95 under 150 ms on a laptop, excluding cold start |
 | NFR-6 | No AI-written file lost or duplicated across a restart of any one service (SAGA-6, K8S-10) |
 | NFR-7 | Every service starts in under 5 s and passes readiness once its dependencies are up |
-| NFR-8 | Test coverage: every requirement id appears in at least one test name |
+| NFR-8 | Test coverage: every requirement id with non-manual acceptance criteria appears in at least one automated test name; manual-only ids appear in the phase walkthrough |
 
 ---
 
 ## 15. Security
 
-- **Untrusted code:** generated apps run only in runners. Runners have no service-account token, no route to core services, and read-only MinIO credentials scoped to the `projects` bucket.
+- **Untrusted code:** generated apps run only in runners. Runners have no service-account token, no route to core services, and read-only MinIO credentials (`projects` is the only bucket).
 - **Internal routes:** bound to the cluster network; the gateway refuses `/internal/*`; Kubernetes NetworkPolicy in `forge-core` allows ingress to services only from the gateway, other core services and the ingress controller.
 - **Auth:** JWT secret ≥ 32 bytes; tokens in `localStorage` are accepted for this project (XSS risk noted; a production build would use httpOnly cookies).
 - **Paths:** §6.6 everywhere a path enters the system, including AI output.
@@ -844,7 +849,7 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 ## 16. Testing strategy
 
 - **Unit (Vitest):** parser, path normaliser, role checks, prompt builder, env loader.
-- **Service integration (Vitest + Testcontainers):** each service against real Postgres, Redis, Redpanda and MinIO containers, using `fastify.inject`. Internal calls to other services are faked with small Fastify stubs.
+- **Service integration (Vitest + Testcontainers):** each service against real Postgres, Redis, Redpanda and MinIO containers, using `fastify.inject` (or a real listening server for streaming tests like GW-5). Internal calls to other services are faked with small Fastify stubs. Services compute time cutoffs in TypeScript (`new Date()` / injectable clock) and pass them as query parameters rather than using SQL `now()` so fake-clock tests work.
 - **LLM:** never called in tests. Use the AI SDK mock language model with scripted streams.
 - **E2E:** OPS-3.
 - **Manual checks** are allowed only where an AC says *(manual)*. Each phase's PR lists them with a one-line result.
@@ -876,7 +881,7 @@ Each phase ends with its exit gate shown working. The next phase starts only aft
 
 - `make up` on a fresh kind cluster brings everything up.
 - Sign up, create a project, prompt "Build a todo app with filters and dark mode".
-- Text streams; file cards go from pending to saved one by one.
+- Status messages and file cards appear as the AI works; file cards go from pending to saved one by one.
 - The preview is live; an edit in the code tab shows in the preview within 5 s.
 - Deleting the workspace pod mid-reply still saves every file once.
 - The README explains the architecture with the diagram, links this spec, and has a 2-minute demo recording.
@@ -888,9 +893,41 @@ Each phase ends with its exit gate shown working. The next phase starts only aft
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-14 | v1.0 | First complete spec |
+| 2026-12-14 | v1.1 (1.1) | Fix FILE-3 AC path example (`//etc/passwd`) to align with §6.6 single leading slash normalization |
+| 2026-12-14 | v1.1 (1.2) | Remove `<tool>` tags, create `TOOL_LOG` on `read_files` execution, replace SSE `text` with `file_start`, update §10.2–§10.5, §12, AI-6 |
+| 2026-12-14 | v1.1 (1.3) | Clarify `THOUGHT` SSE emission before `done` and skip on pre-first-token failure |
+| 2026-12-14 | v1.1 (1.4) | Specify `chat_sessions` upsert, `chat_messages.content` streaming default, nullable `ChatEvent` fields, and `COMPLETE` history filter |
+| 2026-12-14 | v1.1 (1.5) | Defer preview stop on soft-delete (`PRJ-5`) until Phase 5 and test under `PREV-6` |
+| 2026-12-14 | v1.1 (1.6) | Resolve Q3 as Razorpay; clarify expired `CANCELED` plan resolution and 5-minute cache lag in `BILL-3` |
+| 2026-12-14 | v1.1 (1.7) | Scope test-name traceability (`§0.5`, `NFR-8`, `AGENTS.md`) to non-manual requirements |
+| 2026-12-14 | v1.1 (1.8) | Align `USE-1` 429 error with §6.2 shape (`USAGE_LIMIT_REACHED` message containing ISO reset timestamp) |
+| 2026-12-14 | v1.1 (2.1) | Decouple `FND-1` Phase 0 AC from Phase 7 `CI-1` |
+| 2026-12-14 | v1.1 (2.2) | Specify real listening server for `GW-5` streaming chunk test instead of `fastify.inject` |
+| 2026-12-14 | v1.1 (2.3) | Add `LLM_MOCK_SCRIPT` env var (forbidden in `NODE_ENV=production`) for `OPS-3` e2e mock LLM |
+| 2026-12-14 | v1.1 (2.4) | Make `PREV-4` AC testable via 200 status, URL match, and runner/DB inspection |
+| 2026-12-14 | v1.1 (2.5) | Narrow `K8S-4` secret CI check so `.env.example` placeholders do not false-positive |
+| 2026-12-14 | v1.1 (2.6) | Require app-computed timestamps in SQL queries for fake-clock test compatibility (`§16`) |
+| 2026-12-14 | v1.1 (3.1) | Make `§9.3` step 3 crash-safe by writing `processed_events` and `project_files` in one post-MinIO transaction |
+| 2026-12-14 | v1.1 (3.2) | Seed `lastseen:{host}` when preview becomes `RUNNING` and apply reaper to both Docker and K8s runners |
+| 2026-12-14 | v1.1 (3.3) | Order `mc mirror` before `npm install`, preserve `node_modules`, clean up Docker sidecar/volume, filter ready K8s pods, and use `k8s/runner/Dockerfile` |
+| 2026-12-14 | v1.1 (3.4) | Define default `STOPPED` preview, member/file 404s, directory `TreeNode.path`, and `STARTING` cancellation guard |
+| 2026-12-14 | v1.1 (3.5) | Add missing runner/billing env vars to `§6.1` and `apps/web/Dockerfile` / `web` K8s workload |
+| 2026-12-14 | v1.1 (4.1) | Keep default kind CNI by default; require deny-all NetworkPolicy proof in `K8S-8` with Calico fallback |
+| 2026-12-14 | v1.1 (4.2) | Split `@forge/common` (browser-safe) and `@forge/common/server` exports in `§4.4` |
+| 2026-12-14 | v1.1 (4.3) | Replace `@fastify/http-proxy` with `@fastify/reply-from` catch-all `/api/*`, `trustProxy`, rate-limit shape, and 300 s chat timeout |
+| 2026-12-14 | v1.1 (4.4) | Cap `preview-proxy` HTTP GET retries, handle WS errors with 503, and scope `FND-4` to Fastify HTTP API services |
+| 2026-12-14 | v1.1 (4.5) | Separate `/livez` liveness from `/health` readiness and scope gateway `/health` to Redis |
+| 2026-12-14 | v1.1 (follow-up 1) | Align `WEB-4`, `NFR-2`, and `§18` with `MESSAGE`/`file_start` SSE events instead of raw streamed text |
+| 2026-12-14 | v1.1 (follow-up 2) | Move runner sync marker to `/sync/ready` on a second shared volume outside `/app` in `§11.4` and `§11.5` |
+| 2026-12-14 | v1.1 (follow-up 3) | Suppress `onFileStart` / `file_start` for invalid paths or files past the 20-file limit in `§10.4` and `§10.5` |
+| 2026-12-14 | v1.1 (follow-up 4) | Provision MinIO `runner` user with built-in `readonly` policy (`RUNNER_S3_*`) in `FND-2` and `K8S-2`; align `§15` |
+| 2026-12-14 | v1.1 (follow-up 5) | Build and push `k8s/runner/Dockerfile` in `CI-2` when `services/workspace/template/` or `k8s/runner/` changes |
+| 2026-12-14 | v1.1 (Phase 0 stack 1) | Upgrade Node.js runtime and runner/preview images (`§5`, `§11.4`, `§11.5`) from Node 20 to Node 24 LTS (`node:24-alpine`) |
+| 2026-12-14 | v1.1 (Phase 0 stack 2) | Specify `pg` (`node-postgres`) with Drizzle, `tsx` for dev, `tsc` for build, and `--env-file-if-exists` (no `dotenv`) in `§5` |
+| 2026-12-15 | v1.1 (Phase 0 stack 3) | Use `cgr.dev/chainguard/minio` and `cgr.dev/chainguard/minio-client` pinned by digest (`§5`, `§11.4`, `§11.5`) because official MinIO images were removed from Docker Hub and Quay |
+| 2026-12-15 | v1.1 (Phase 0 FND-2) | Update `FND-2` AC to verify bucket and `runner` readonly user via `mc ls` and `mc admin user info` |
 
 Open questions (decide before the phase that needs them):
 
 - Q1 (Phase 3): which default `MODEL` on OpenRouter, balancing cost and code quality.
 - Q2 (Phase 7): whether the warm pool should scale with demand or stay at a fixed 3 pods.
-- Q3 (Phase 8): Razorpay or Stripe for the optional billing work.

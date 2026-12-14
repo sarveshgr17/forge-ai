@@ -1,0 +1,30 @@
+{
+  "name": "forge-ai",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "dev": "turbo run dev",
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d --wait postgres redis redpanda redpanda-console minio && docker compose -f infra/docker-compose.yml up --exit-code-from minio-init minio-init",
+    "infra:down": "docker compose -f infra/docker-compose.yml down"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "24.19.5",
+    "eslint": "9.39.5",
+    "eslint-plugin-react-hooks": "5.2.0",
+    "globals": "17.15.0",
+    "tsx": "4.23.16",
+    "turbo": "2.11.14",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "2.1.9"
+  }
+}
