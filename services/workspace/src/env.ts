@@ -11,6 +11,7 @@ export const workspaceEnvSchema = z.object({
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
   S3_BUCKET: z.string().min(1).default("projects"),
+  ACCOUNT_URL: z.string().url(),
 });
 
 export type WorkspaceEnv = z.infer<typeof workspaceEnvSchema>;

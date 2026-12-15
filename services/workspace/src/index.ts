@@ -2,6 +2,7 @@ import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { Redis } from "ioredis";
 import { Pool } from "pg";
 import { buildApp } from "./app.js";
+import { createDb, runMigrations } from "./db/index.js";
 import { loadWorkspaceEnv } from "./env.js";
 
 const env = loadWorkspaceEnv();
@@ -11,6 +12,9 @@ const pool = new Pool({
   connectionTimeoutMillis: 2000,
 });
 pool.on("error", () => {});
+
+await runMigrations(pool);
+const db = createDb(pool);
 
 const redis = new Redis(env.REDIS_URL, {
   maxRetriesPerRequest: 1,
@@ -30,6 +34,11 @@ const s3 = new S3Client({
 
 const app = buildApp({
   logLevel: env.LOG_LEVEL,
+  db,
+  redis,
+  s3,
+  s3Bucket: env.S3_BUCKET,
+  accountUrl: env.ACCOUNT_URL,
   checkPostgres: async () => {
     await pool.query("SELECT 1");
     return true;

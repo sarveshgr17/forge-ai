@@ -441,8 +441,8 @@ The browser calls `/api/...`; services receive the path without `/api`. "Role" m
 | PATCH /projects/:id | EDITOR | `{ name }` | 200 `Project` |
 | DELETE /projects/:id | OWNER | | 204 |
 | GET /projects/:id/members | VIEWER | | 200 `[{ userId, name, email, role }]` |
-| POST /projects/:id/members | OWNER | `{ email, role: "EDITOR" \| "VIEWER" }` | 201 member |
-| PATCH /projects/:id/members/:userId | OWNER | `{ role: "EDITOR" \| "VIEWER" }` | 200 member |
+| POST /projects/:id/members | OWNER | `{ email, role: "EDITOR" \| "VIEWER" }` | 201 `Member` |
+| PATCH /projects/:id/members/:userId | OWNER | `{ role: "EDITOR" \| "VIEWER" }` | 200 `Member` |
 | DELETE /projects/:id/members/:userId | OWNER | | 204 |
 | GET /projects/:id/files | VIEWER | | 200 `TreeNode[]` |
 | GET /projects/:id/files/content?path= | VIEWER | | 200 `{ path, content }` |
@@ -453,7 +453,8 @@ The browser calls `/api/...`; services receive the path without `/api`. "Role" m
 | DELETE /projects/:id/preview | EDITOR | | 204 |
 
 `Project = { id, name, ownerId, role, createdAt, updatedAt }` where `role` is the caller's role.
-`TreeNode = { name, path, type: "file" | "dir", children?: TreeNode[] }`, directories first, then files, each sorted by name; directory `path` has no trailing slash.
+`Member = { userId, name, email, role }`.
+`TreeNode = { name, path, type: "file" | "dir", children?: TreeNode[] }`, directories first, then files, each sorted by name in plain code-unit order; directory `path` has no trailing slash.
 `Preview = { status: "STOPPED" | "STARTING" | "RUNNING" | "FAILED", url: string | null, lastError: string | null }`. `GET /projects/:id/preview` returns `{ status: "STOPPED", url: null, lastError: null }` when no `previews` row exists.
 `PATCH`/`DELETE /projects/:id/members/:userId` for a non-member returns 404 `USER_NOT_FOUND`; `DELETE /projects/:id/files/content` for a missing path returns 404 `FILE_NOT_FOUND`.
 
@@ -491,7 +492,7 @@ Gateway uses one catch-all `/api/*` route with `@fastify/reply-from` that picks 
 | workspace | GET /internal/projects/:id/role?userId= | `{ role: Role \| null }` (null when not a member or project deleted) |
 | workspace | GET /internal/projects/:id/tree | `{ paths: string[] }` sorted |
 | workspace | GET /internal/projects/:id/file?path= | `{ path, content }` or 404 `FILE_NOT_FOUND` |
-| workspace | PUT /internal/projects/:id/file | body `{ path, content, userId }`; Phase 3 only, removed in Phase 4 |
+| workspace | PUT /internal/projects/:id/file | body `{ path, content, userId }`; 200 `{ path, sizeBytes, updatedAt }`; Phase 3 only, removed in Phase 4 |
 
 ### 8.4 Authorization
 
@@ -735,7 +736,7 @@ Each requirement lists its acceptance criteria (AC). Each AC needs a test unless
 ### 13.5 Files (FILE)
 
 - **FILE-1 Tree** per §8.1 `TreeNode` ordering. AC: nested folders render in the right order.
-- **FILE-2 Read, write, delete** files. Write = put object, then upsert `project_files`, then touch `projects.updated_at`. AC: a written file appears in the tree and in MinIO; delete removes both.
+- **FILE-2 Read, write, delete** files. Write = put object, then upsert `project_files`, then touch `projects.updated_at`. Delete = delete object, remove `project_files`, then touch `projects.updated_at`. AC: a written file appears in the tree and in MinIO; delete removes both.
 - **FILE-3 Path rules** (§6.6) and the 200 KB limit. AC: `../x`, `//etc/passwd` after normalising, `a//b`, `node_modules/x`, `.env`, `.env.local` → 400 `INVALID_PATH`; `/src/App.tsx` normalises to `src/App.tsx`; 201 KB (over 204,800 bytes) → 413.
 - **FILE-4 Template seeding** (§11.1). AC *(manual + test)*: test checks all template paths exist after create; manually, the files run with `npm run dev`.
 - **FILE-5 Internal file routes** (§8.3). AC: tree and file routes return what PUT stored.
@@ -930,6 +931,9 @@ Each phase ends with its exit gate shown working. The next phase starts only aft
 | 2026-12-15 | v1.1 (Phase 1 env) | Require `JWT_SECRET` ≥ 32 characters in `account` and `gateway` env schemas (`§6.1`) |
 | 2026-12-15 | v1.1 (Phase 1 gw) | Scope `GW-6` 10/min bucket to `POST /api/auth/signup` and `POST /api/auth/login`, exempt `/health` and `/livez`, and use separate Redis keys |
 | 2026-12-15 | v1.1 (Phase 1 internal) | Define `GET /internal/users?ids=` missing-id skip and 400 `VALIDATION_FAILED` on empty/malformed/>100 ids (`§8.3`) |
+| 2026-12-15 | v1.1 (Phase 2 internal) | Define `PUT /internal/projects/:id/file` 200 response `{ path, sizeBytes, updatedAt }` (`§8.3`) |
+| 2026-12-15 | v1.1 (Phase 2 api) | Define `POST`/`PATCH` member response `{ userId, name, email, role }` and plain code-unit sort order for `TreeNode` names (`§8.1`) |
+| 2026-12-15 | v1.1 (Phase 2 file-2) | Touch `projects.updated_at` when deleting a file (`FILE-2`) |
 
 Open questions (decide before the phase that needs them):
 

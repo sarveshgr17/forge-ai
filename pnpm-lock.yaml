@@ -207,6 +207,9 @@ importers:
       '@forge/common':
         specifier: workspace:*
         version: link:../../packages/common
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
       fastify:
         specifier: 5.12.9
         version: 5.12.9
@@ -223,9 +226,21 @@ importers:
         specifier: 3.25.76
         version: 3.25.76
     devDependencies:
+      '@testcontainers/postgresql':
+        specifier: 12.2.2
+        version: 12.2.2(bare-buffer@3.7.4)
+      '@testcontainers/redis':
+        specifier: 12.2.2
+        version: 12.2.2(bare-buffer@3.7.4)
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+      drizzle-kit:
+        specifier: 0.31.11
+        version: 0.31.11
+      testcontainers:
+        specifier: 12.2.2
+        version: 12.2.2(bare-buffer@3.7.4)
 
 packages:
 
