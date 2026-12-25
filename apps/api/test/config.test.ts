@@ -50,3 +50,9 @@ it("refuses the same token for the runner and the preview proxy", () => {
 it("refuses a preview URL with a path", () => {
   expect(() => loadConfig({ ...testEnv, PREVIEW_URL: "https://preview.test/x" })).toThrow("PREVIEW_URL");
 });
+
+it("records Docker as the sandbox provider unless told otherwise", () => {
+  expect(loadConfig(testEnv).sandbox.provider).toBe("DOCKER");
+  expect(loadConfig({ ...testEnv, SANDBOX_PROVIDER: "K8S" }).sandbox.provider).toBe("K8S");
+  expect(() => loadConfig({ ...testEnv, SANDBOX_PROVIDER: "podman" })).toThrow("SANDBOX_PROVIDER");
+});

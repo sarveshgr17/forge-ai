@@ -1,13 +1,11 @@
-import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type Docker from "dockerode";
-import { pack } from "tar-stream";
-import { type FileChanges, SandboxError, type SandboxProvider, type SandboxSpec } from "./types.ts";
+import { createCommands, createTail, PORT, type RunOptions } from "./commands.ts";
+import type { SandboxProvider, SandboxSpec } from "./types.ts";
 
 /** Built from infra/sandbox. */
 export const SANDBOX_IMAGE = "forge-sandbox:local";
 
-const PORT = "5173";
 const MIB = 1024 * 1024;
 
 const EGRESS_PROXY_LABEL = "forge.egress-proxy=true";
@@ -18,42 +16,11 @@ const NAMESPACE_LABEL = "forge.namespace";
 const SESSION_LABEL = "forge.session";
 const SLUG_LABEL = "forge.slug";
 
-const SYNC_TIMEOUT_MS = 60_000;
-const INSTALL_TIMEOUT_MS = 4 * 60_000;
-const READY_TIMEOUT_MS = 60_000;
-
-/** How much of a command's output is kept for the logs. */
-const OUTPUT_LIMIT = 4000;
-
-const START = `rm -f /tmp/dev.exited
-npm run dev -- --host 0.0.0.0 --port ${PORT} --strictPort > /tmp/dev.log 2>&1
-touch /tmp/dev.exited`;
-
-/** Runs inside the sandbox, because the runner is not on its network. */
-const WAIT_UNTIL_READY = `
-const { existsSync } = require("node:fs");
-const check = () => fetch("http://127.0.0.1:${PORT}/", { signal: AbortSignal.timeout(10_000) })
-  .then((response) => response.status < 500, () => false);
-(async () => {
-  while (!(await check())) {
-    if (existsSync("/tmp/dev.exited")) process.exit(1);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  process.exit(0);
-})();`;
+const toList = (env: Record<string, string>) =>
+  Object.entries(env).map(([name, value]) => `${name}=${value}`);
 
 const isNotFound = (error: unknown) =>
   error instanceof Error && "statusCode" in error && error.statusCode === 404;
-
-/** Paths are data here: tar and `rm --` take any name that a project may have. */
-async function createArchive({ files }: FileChanges): Promise<Buffer> {
-  const archive = pack();
-  for (const { path, content } of files) archive.entry({ name: path, mode: 0o644 }, content);
-  archive.finalize();
-  const chunks: Buffer[] = [];
-  for await (const chunk of archive) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks);
-}
 
 /**
  * Sandboxes as hardened containers, for local use and CI. They share the host's kernel.
@@ -76,39 +43,38 @@ export function createDockerProvider({
   const containerOf = (sessionId: string) => docker.getContainer(nameOf(sessionId));
   const filters = { label: [`${NAMESPACE_LABEL}=${namespace}`] };
 
-  /** Runs a command and returns the end of its output. */
   async function run(
     sessionId: string,
     command: string[],
-    { timeoutMs, stdin, env = [] }: { timeoutMs: number; stdin?: Buffer; env?: string[] },
+    { timeoutMs, stdin, env = {} }: RunOptions,
   ): Promise<{ exitCode: number | null; output: string }> {
     const exec = await containerOf(sessionId).exec({
       Cmd: command,
-      Env: env,
+      Env: toList(env),
       AttachStdin: stdin !== undefined,
       AttachStdout: true,
       AttachStderr: true,
     });
     const stream = await exec.start(stdin ? { hijack: true, stdin: true } : {});
-    let output = "";
-    const sink = new Writable({
-      write(chunk: Buffer, _encoding, done) {
-        output = (output + chunk.toString()).slice(-OUTPUT_LIMIT);
-        done();
-      },
-    });
+    const output = createTail();
+    const sink = output.open();
     try {
       docker.modem.demuxStream(stream, sink, sink);
       if (stdin) stream.write(stdin);
       await finished(stream, { writable: false, signal: AbortSignal.timeout(timeoutMs) });
     } catch (cause) {
       // The command may still run. The caller gives up on the whole sandbox.
-      throw new Error(`Command did not finish: ${output}`, { cause });
+      throw new Error(`Command did not finish: ${output.read()}`, { cause });
     } finally {
       stream.destroy();
     }
     const { ExitCode: exitCode } = await exec.inspect();
-    return { exitCode, output };
+    return { exitCode, output: output.read() };
+  }
+
+  async function runDetached(sessionId: string, command: string[], env: Record<string, string>): Promise<void> {
+    const exec = await containerOf(sessionId).exec({ Cmd: command, Env: toList(env) });
+    await exec.start({ Detach: true });
   }
 
   async function connectProxy(network: Docker.Network, label: string, aliases: string[]): Promise<void> {
@@ -146,7 +112,11 @@ export function createDockerProvider({
     }
   }
 
+  const installEnv = { npm_config_https_proxy: EGRESS_PROXY, npm_config_proxy: EGRESS_PROXY };
+
   return {
+    ...createCommands({ run, runDetached }, { hostOf: nameOf, installEnv }),
+
     async create({ sessionId, slug }: SandboxSpec) {
       const name = nameOf(sessionId);
       const Labels = {
@@ -192,62 +162,7 @@ export function createDockerProvider({
       });
       await containerOf(sessionId).start();
       // The name, not the address: Docker gives addresses to the next sandbox.
-      return { ref, target: `http://${name}:${PORT}` };
-    },
-
-    async sync(sessionId, changes) {
-      const step = async (command: string[], stdin?: Buffer) => {
-        const options = { timeoutMs: SYNC_TIMEOUT_MS, ...(stdin && { stdin }) };
-        const { exitCode, output } = await run(sessionId, command, options);
-        if (exitCode !== 0) throw new Error(`Could not write files: ${output}`);
-      };
-      if (changes.deleted.length > 0) {
-        await step(["rm", "-rf", "--", ...changes.deleted]);
-      }
-      if (changes.files.length > 0) {
-        const archive = await createArchive(changes);
-        // `head` ends the input after the archive. Closing it would depend on every proxy on
-        // the way passing on a half-closed connection.
-        // --recursive-unlink lets a file replace what is left of a folder with its name.
-        const unpack = 'head -c "$1" | tar -x --no-same-owner --recursive-unlink';
-        await step(["sh", "-c", unpack, "sh", String(archive.length)], archive);
-      }
-    },
-
-    async install(sessionId) {
-      const env = [
-        `npm_config_https_proxy=${EGRESS_PROXY}`,
-        `npm_config_proxy=${EGRESS_PROXY}`,
-        "npm_config_cache=/tmp/npm-cache",
-      ];
-      // `install` rather than `ci`: an edited package.json need not match the lockfile.
-      const script = "npm install --no-audit --no-fund --loglevel=error; s=$?; rm -rf /tmp/npm-cache; exit $s";
-      const options = { timeoutMs: INSTALL_TIMEOUT_MS, env };
-      const { exitCode, output } = await run(sessionId, ["sh", "-c", script], options).catch(
-        (cause: unknown) => {
-          throw new SandboxError("INSTALL_FAILED", "npm install did not finish", { cause });
-        },
-      );
-      if (exitCode !== 0) throw new SandboxError("INSTALL_FAILED", `npm install failed: ${output}`);
-    },
-
-    async start(sessionId) {
-      // Vite refuses host names that it does not know. The preview proxy uses this one.
-      const Env = [`__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${nameOf(sessionId)}`];
-      const exec = await containerOf(sessionId).exec({ Cmd: ["sh", "-c", START], Env });
-      await exec.start({ Detach: true });
-    },
-
-    async waitUntilReady(sessionId) {
-      const options = { timeoutMs: READY_TIMEOUT_MS };
-      const failure = await run(sessionId, ["node", "-e", WAIT_UNTIL_READY], options).then(
-        ({ exitCode }) => (exitCode === 0 ? undefined : { cause: "The dev server exited" }),
-        (cause: unknown) => ({ cause }),
-      );
-      if (!failure) return;
-      const tail = ["tail", "-c", "2000", "/tmp/dev.log"];
-      const { output } = await run(sessionId, tail, { timeoutMs: 5000 }).catch(() => ({ output: "" }));
-      throw new SandboxError("START_FAILED", `The app did not start: ${output}`, failure);
+      return { ref, target: `http://${name}:${String(PORT)}` };
     },
 
     async destroy(sessionId) {

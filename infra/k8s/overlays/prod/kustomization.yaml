@@ -1,0 +1,53 @@
+# registry.example.com and the host names are placeholders: put the real ones here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+images:
+  - { name: forge-api, newName: registry.example.com/forge-api, newTag: prod }
+  - { name: forge-runner, newName: registry.example.com/forge-runner, newTag: prod }
+  - { name: forge-preview-proxy, newName: registry.example.com/forge-preview-proxy, newTag: prod }
+  - { name: forge-web, newName: registry.example.com/forge-web, newTag: prod }
+
+configMapGenerator:
+  - name: api-config
+    namespace: forge
+    behavior: merge
+    literals:
+      - WEB_ORIGIN=https://forge.example
+      - PREVIEW_URL=https://preview.forge-usercontent.example
+      - S3_ENDPOINT=https://s3.example.com
+      - S3_BUCKET=forge-prod
+  - name: runner-config
+    namespace: forge
+    behavior: merge
+    literals:
+      - K8S_SANDBOX_IMAGE=registry.example.com/forge-sandbox:prod
+  - name: preview-proxy-config
+    namespace: forge
+    behavior: merge
+    literals:
+      - PREVIEW_URL=https://preview.forge-usercontent.example
+
+replicas:
+  - { name: api, count: 2 }
+  - { name: runner, count: 2 }
+  - { name: preview-proxy, count: 2 }
+  - { name: web, count: 2 }
+
+patches:
+  - patch: |
+      apiVersion: v1
+      kind: ResourceQuota
+      metadata:
+        name: sandboxes
+        namespace: forge-sandbox
+      spec:
+        hard:
+          pods: "50"
+          requests.cpu: 12500m
+          requests.memory: 25Gi
+          limits.cpu: "50"
+          limits.memory: 75Gi

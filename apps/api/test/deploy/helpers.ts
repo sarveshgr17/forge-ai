@@ -105,8 +105,8 @@ export async function startDeployApi(config = testConfig) {
 
 export type DeployApi = Awaited<ReturnType<typeof startDeployApi>>;
 
-export async function startWithProject() {
-  const api = await startDeployApi();
+export async function startWithProject(config = testConfig) {
+  const api = await startDeployApi(config);
   const ada = await createActor(api.app);
   const project = await createProject(ada);
   return { ...api, ada, project };

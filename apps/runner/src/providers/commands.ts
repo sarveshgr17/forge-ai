@@ -1,0 +1,143 @@
+import { Writable } from "node:stream";
+import { pack } from "tar-stream";
+import { type FileChanges, SandboxError, type SandboxProvider } from "./types.ts";
+
+/** Where the dev server listens in every sandbox. */
+export const PORT = 5173;
+
+const SYNC_TIMEOUT_MS = 60_000;
+const INSTALL_TIMEOUT_MS = 4 * 60_000;
+const READY_TIMEOUT_MS = 60_000;
+
+/** How much of a command's output is kept for the logs. */
+const OUTPUT_LIMIT = 4000;
+
+const START = `rm -f /tmp/dev.exited
+npm run dev -- --host 0.0.0.0 --port ${String(PORT)} --strictPort > /tmp/dev.log 2>&1
+touch /tmp/dev.exited`;
+
+/** Runs inside the sandbox, because the runner cannot connect to it. */
+const WAIT_UNTIL_READY = `
+const { existsSync } = require("node:fs");
+const check = () => fetch("http://127.0.0.1:${String(PORT)}/", { signal: AbortSignal.timeout(10_000) })
+  .then((response) => response.status < 500, () => false);
+(async () => {
+  while (!(await check())) {
+    if (existsSync("/tmp/dev.exited")) process.exit(1);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  process.exit(0);
+})();`;
+
+export interface RunOptions {
+  timeoutMs: number;
+  /** The command must not wait for the end of its input, which may never come. */
+  stdin?: Buffer;
+  env?: Record<string, string>;
+}
+
+/** How a provider runs commands in its sandboxes. */
+export interface Shell {
+  /** Returns the end of the output. Rejects if the command does not finish in time. */
+  run: (
+    sessionId: string,
+    command: string[],
+    options: RunOptions,
+  ) => Promise<{ exitCode: number | null; output: string }>;
+  /** Starts a command that goes on after this resolves. */
+  runDetached: (sessionId: string, command: string[], env: Record<string, string>) => Promise<void>;
+}
+
+/** Keeps the end of what is written to it. */
+export function createTail(): { open: () => Writable; read: () => string } {
+  let output = "";
+  return {
+    open: () =>
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          output = (output + chunk.toString()).slice(-OUTPUT_LIMIT);
+          done();
+        },
+      }),
+    read: () => output,
+  };
+}
+
+/** Paths are data here: tar and `rm --` take any name that a project may have. */
+async function createArchive({ files }: FileChanges): Promise<Buffer> {
+  const archive = pack();
+  for (const { path, content } of files) archive.entry({ name: path, mode: 0o644 }, content);
+  archive.finalize();
+  const chunks: Buffer[] = [];
+  for await (const chunk of archive) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+/** The steps that are the same in every kind of sandbox. */
+export function createCommands(
+  { run, runDetached }: Shell,
+  {
+    hostOf,
+    installEnv = {},
+  }: {
+    /** The host name that the preview proxy uses for a sandbox. */
+    hostOf: (sessionId: string) => string;
+    installEnv?: Record<string, string>;
+  },
+): Pick<SandboxProvider, "sync" | "install" | "start" | "waitUntilReady"> {
+  /**
+   * Gives `input` to a command. `head` ends it: closing the input instead would depend on every
+   * proxy on the way passing on a half-closed connection.
+   */
+  async function feed(sessionId: string, command: string, input: Buffer): Promise<void> {
+    const script = ["sh", "-c", `head -c "$1" | ${command}`, "sh", String(input.length)];
+    const options = { timeoutMs: SYNC_TIMEOUT_MS, stdin: input };
+    const { exitCode, output } = await run(sessionId, script, options);
+    if (exitCode !== 0) throw new Error(`Could not write files: ${output}`);
+  }
+
+  return {
+    async sync(sessionId, changes) {
+      if (changes.deleted.length > 0) {
+        // Not as arguments, whose total length is limited.
+        await feed(sessionId, "xargs -0 rm -rf --", Buffer.from(changes.deleted.join("\0")));
+      }
+      if (changes.files.length > 0) {
+        // --recursive-unlink lets a file replace what is left of a folder with its name.
+        const unpack = "tar -x --no-same-owner --recursive-unlink";
+        await feed(sessionId, unpack, await createArchive(changes));
+      }
+    },
+
+    async install(sessionId) {
+      const env = { ...installEnv, npm_config_cache: "/tmp/npm-cache" };
+      // `install` rather than `ci`: an edited package.json need not match the lockfile.
+      const script = "npm install --no-audit --no-fund --loglevel=error; s=$?; rm -rf /tmp/npm-cache; exit $s";
+      const options = { timeoutMs: INSTALL_TIMEOUT_MS, env };
+      const { exitCode, output } = await run(sessionId, ["sh", "-c", script], options).catch(
+        (cause: unknown) => {
+          throw new SandboxError("INSTALL_FAILED", "npm install did not finish", { cause });
+        },
+      );
+      if (exitCode !== 0) throw new SandboxError("INSTALL_FAILED", `npm install failed: ${output}`);
+    },
+
+    async start(sessionId) {
+      // Vite refuses host names that it does not know. The preview proxy uses this one.
+      const env = { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: hostOf(sessionId) };
+      await runDetached(sessionId, ["sh", "-c", START], env);
+    },
+
+    async waitUntilReady(sessionId) {
+      const options = { timeoutMs: READY_TIMEOUT_MS };
+      const failure = await run(sessionId, ["node", "-e", WAIT_UNTIL_READY], options).then(
+        ({ exitCode }) => (exitCode === 0 ? undefined : { cause: "The dev server exited" }),
+        (cause: unknown) => ({ cause }),
+      );
+      if (!failure) return;
+      const tail = ["tail", "-c", "2000", "/tmp/dev.log"];
+      const { output } = await run(sessionId, tail, { timeoutMs: 5000 }).catch(() => ({ output: "" }));
+      throw new SandboxError("START_FAILED", `The app did not start: ${output}`, failure);
+    },
+  };
+}

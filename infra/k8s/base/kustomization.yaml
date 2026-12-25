@@ -1,0 +1,44 @@
+# Two namespaces: `forge` with our own services, and `forge-sandbox` with users' code.
+#
+# Postgres, Redis and object storage are not here; an environment brings its own. Neither are
+# secrets. Before the first deploy, create these three in the namespace `forge`:
+#   api-secrets            DATABASE_URL, REDIS_URL, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
+#                          JWT_PRIVATE_KEY, INTERNAL_API_TOKEN, PREVIEW_API_TOKEN, PREVIEW_SECRET,
+#                          GOOGLE_GENERATIVE_AI_API_KEY, and Stripe's keys or STRIPE_DISABLED=true
+#   runner-secrets         INTERNAL_API_TOKEN, REDIS_URL
+#   preview-proxy-secrets  PREVIEW_API_TOKEN, PREVIEW_SECRET, REDIS_URL
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - runtimeclass.yaml
+  - rbac.yaml
+  - quota.yaml
+  - limitrange.yaml
+  - networkpolicy.yaml
+  - sandboxes.yaml
+  - api.yaml
+  - runner.yaml
+  - preview-proxy.yaml
+  - web.yaml
+
+# The overlays add what differs between environments.
+configMapGenerator:
+  - name: api-config
+    namespace: forge
+    literals:
+      - HOST=0.0.0.0
+      - INTERNAL_HOST=0.0.0.0
+      - SANDBOX_PROVIDER=K8S
+  - name: runner-config
+    namespace: forge
+    literals:
+      - INTERNAL_API_URL=http://api:3001
+      - SANDBOX_PROVIDER=K8S
+      - K8S_SANDBOX_NAMESPACE=forge-sandbox
+  - name: preview-proxy-config
+    namespace: forge
+    literals:
+      - HOST=0.0.0.0
+      - INTERNAL_API_URL=http://api:3001

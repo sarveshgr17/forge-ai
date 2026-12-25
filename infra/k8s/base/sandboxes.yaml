@@ -1,0 +1,12 @@
+# Gives each sandbox a name: <pod>.sandboxes.forge-sandbox.svc. It has no address of its own.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandboxes
+  namespace: forge-sandbox
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: sandbox
+  ports:
+    - { name: http, port: 5173 }

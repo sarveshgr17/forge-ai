@@ -8,18 +8,32 @@ const envSchema = z.object({
   REDIS_URL: z.string().min(1),
   /** Must be the same for the API and the runner. */
   QUEUE_PREFIX: z.string().min(1).default("forge:jobs"),
-  /** The socket proxy, never the socket itself. */
+  /** Must be the same for the API and the runner. */
+  SANDBOX_PROVIDER: z.enum(["DOCKER", "K8S"]).default("DOCKER"),
+  /** For DOCKER: the socket proxy, never the socket itself. */
   DOCKER_API_URL: z.url({ protocol: /^http$/ }).default("http://docker-socket-proxy:2375"),
+  /** For K8S. The cluster itself comes from the pod's service account, or from KUBECONFIG. */
+  K8S_SANDBOX_NAMESPACE: z.string().min(1).default("forge-sandbox"),
+  /** Built from infra/sandbox, in a registry that the cluster can pull from. */
+  K8S_SANDBOX_IMAGE: z.string().default(""),
   /** How many deploys run at once. */
   RUNNER_CONCURRENCY: z.coerce.number().int().positive().default(2),
+}).superRefine((env, context) => {
+  if (env.SANDBOX_PROVIDER === "K8S" && env.K8S_SANDBOX_IMAGE === "") {
+    context.addIssue({ code: "custom", path: ["K8S_SANDBOX_IMAGE"], message: "Needed for K8S" });
+  }
 });
+
+export type ProviderConfig =
+  | { kind: "DOCKER"; apiUrl: URL }
+  | { kind: "K8S"; namespace: string; image: string };
 
 export interface Config {
   logLevel: string;
   api: { url: string; token: string };
   redisUrl: string;
   queuePrefix: string;
-  dockerApiUrl: URL;
+  provider: ProviderConfig;
   concurrency: number;
 }
 
@@ -35,7 +49,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     api: { url: data.INTERNAL_API_URL, token: data.INTERNAL_API_TOKEN },
     redisUrl: data.REDIS_URL,
     queuePrefix: data.QUEUE_PREFIX,
-    dockerApiUrl: new URL(data.DOCKER_API_URL),
+    provider:
+      data.SANDBOX_PROVIDER === "K8S"
+        ? { kind: "K8S", namespace: data.K8S_SANDBOX_NAMESPACE, image: data.K8S_SANDBOX_IMAGE }
+        : { kind: "DOCKER", apiUrl: new URL(data.DOCKER_API_URL) },
     concurrency: data.RUNNER_CONCURRENCY,
   };
 }

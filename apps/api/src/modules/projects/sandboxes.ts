@@ -9,7 +9,7 @@ import {
   type SandboxFiles,
 } from "@forge/shared";
 import type { FastifyBaseLogger } from "fastify";
-import type { Prisma, SandboxSession } from "../../generated/prisma/client.ts";
+import type { Prisma, SandboxProviderKind, SandboxSession } from "../../generated/prisma/client.ts";
 import type { Jobs } from "../../lib/jobs.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
 import type { BlobStore } from "../../lib/s3.ts";
@@ -18,7 +18,8 @@ import { lockUser, QUEUEING } from "../billing/quota.ts";
 import { getHead, getSnapshot } from "../snapshots/service.ts";
 import { lockProject } from "./lock.ts";
 
-export interface SandboxLimits {
+export interface SandboxSettings {
+  provider: SandboxProviderKind;
   maxPerUser: number;
   idleTtlMs: number;
   maxLifetimeMs: number;
@@ -63,7 +64,7 @@ export function createSandboxes(
     signals,
     log,
   }: { prisma: PrismaClient; blobs: BlobStore; jobs: Jobs; signals: Signals; log: FastifyBaseLogger },
-  { maxPerUser, idleTtlMs, maxLifetimeMs }: SandboxLimits,
+  { provider, maxPerUser, idleTtlMs, maxLifetimeMs }: SandboxSettings,
 ): Sandboxes {
   const endOf = (createdAt: Date) => new Date(createdAt.getTime() + maxLifetimeMs);
   const idleExpiry = (createdAt: Date) =>
@@ -133,7 +134,7 @@ export function createSandboxes(
             projectId,
             userId,
             snapshotId: headSnapshotId,
-            provider: "DOCKER",
+            provider,
             slug: createSlug(),
             jobId: randomUUID(),
             createdAt,

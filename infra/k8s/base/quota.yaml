@@ -1,0 +1,16 @@
+# For all sandboxes together: 10 of them at their limits. The overlays may allow more.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandboxes
+  namespace: forge-sandbox
+spec:
+  hard:
+    pods: "10"
+    requests.cpu: 2500m
+    requests.memory: 5Gi
+    limits.cpu: "10"
+    limits.memory: 15Gi
+    persistentvolumeclaims: "0"
+    services.nodeports: "0"
+    services.loadbalancers: "0"

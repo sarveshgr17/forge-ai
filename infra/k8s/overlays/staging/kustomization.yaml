@@ -1,0 +1,32 @@
+# registry.example.com and the host names are placeholders: put the real ones here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+images:
+  - { name: forge-api, newName: registry.example.com/forge-api, newTag: staging }
+  - { name: forge-runner, newName: registry.example.com/forge-runner, newTag: staging }
+  - { name: forge-preview-proxy, newName: registry.example.com/forge-preview-proxy, newTag: staging }
+  - { name: forge-web, newName: registry.example.com/forge-web, newTag: staging }
+
+configMapGenerator:
+  - name: api-config
+    namespace: forge
+    behavior: merge
+    literals:
+      - WEB_ORIGIN=https://staging.forge.example
+      - PREVIEW_URL=https://preview.forge-staging.example
+      - S3_ENDPOINT=https://s3.example.com
+      - S3_BUCKET=forge-staging
+  - name: runner-config
+    namespace: forge
+    behavior: merge
+    literals:
+      - K8S_SANDBOX_IMAGE=registry.example.com/forge-sandbox:staging
+  - name: preview-proxy-config
+    namespace: forge
+    behavior: merge
+    literals:
+      - PREVIEW_URL=https://preview.forge-staging.example

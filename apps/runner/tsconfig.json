@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["vitest.config.ts", "src/**/*.ts", "test/**/*.ts"]
+  "include": ["vitest.config.ts", "vitest.k8s.config.ts", "src/**/*.ts", "test/**/*.ts"]
 }

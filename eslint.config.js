@@ -22,6 +22,14 @@ export default defineConfig(
     },
   },
   {
+    // The Kubernetes client declares its data as classes, but takes and returns plain objects.
+    files: ["apps/runner/src/providers/k8s.ts", "apps/runner/test/{k8s*,manifests.test}.ts"],
+    rules: {
+      "@typescript-eslint/no-unsafe-class-instance-assignment": "off",
+      "@typescript-eslint/no-misused-spread": "off",
+    },
+  },
+  {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     extends: [reactHooks.configs.flat["recommended-latest"]],
     rules: {

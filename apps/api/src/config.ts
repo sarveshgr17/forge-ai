@@ -4,7 +4,7 @@ import type { S3Config } from "./lib/s3.ts";
 import type { AiConfig } from "./modules/ai/model.ts";
 import type { StripeConfig } from "./modules/billing/stripe.ts";
 import type { PreviewConfig } from "./modules/projects/preview-ticket.ts";
-import type { SandboxLimits } from "./modules/projects/sandboxes.ts";
+import type { SandboxSettings } from "./modules/projects/sandboxes.ts";
 
 function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyObject {
   try {
@@ -71,6 +71,8 @@ const envSchema = z.object({
   STRIPE_PRO_PRICE_ID: z.string().default(""),
   /** Must be the same for the API and the runner. */
   QUEUE_PREFIX: z.string().min(1).default("forge:jobs"),
+  /** What the runner uses. Only recorded here. */
+  SANDBOX_PROVIDER: z.enum(["DOCKER", "K8S"]).default("DOCKER"),
   SANDBOX_MAX_PER_USER: z.coerce.number().int().positive().default(2),
   SANDBOX_IDLE_TTL_MINUTES: z.coerce.number().positive().default(30),
   /** A sandbox ends after this long, however busy it is. */
@@ -104,7 +106,7 @@ export interface Config {
   /** Null when payments are switched off. */
   stripe: StripeConfig | null;
   queuePrefix: string;
-  sandbox: SandboxLimits;
+  sandbox: SandboxSettings;
 }
 
 /** Throws an error that names every invalid variable, but never its value. */
@@ -153,6 +155,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
           },
     queuePrefix: data.QUEUE_PREFIX,
     sandbox: {
+      provider: data.SANDBOX_PROVIDER,
       maxPerUser: data.SANDBOX_MAX_PER_USER,
       idleTtlMs: data.SANDBOX_IDLE_TTL_MINUTES * 60_000,
       maxLifetimeMs: data.SANDBOX_MAX_LIFETIME_MINUTES * 60_000,

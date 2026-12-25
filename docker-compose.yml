@@ -257,6 +257,18 @@ services:
     image: forge-sandbox:local
     scale: 0
 
+  # Only for `pnpm test:k8s`, which starts it: a local cluster pulls the sandbox image from here.
+  registry:
+    image: registry:3
+    profiles: [k8s]
+    ports:
+      - "127.0.0.1:${REGISTRY_PORT:-5001}:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5000/v2/"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
 networks:
   database:
   egress:

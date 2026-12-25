@@ -26,7 +26,8 @@ export class SandboxError extends Error {
  * Runs untrusted projects, each in a sandbox of its own that is named by its session. The
  * suite in test/provider-contract.ts says what every provider must do.
  *
- * A sandbox can reach the npm registry and nothing else, and it holds no credentials.
+ * A sandbox holds no credentials. It can reach the npm registry, but no private address and no
+ * other sandbox.
  */
 export interface SandboxProvider {
   /** An empty sandbox. When this rejects, `destroy` removes what there is of it. */

@@ -1,0 +1,18 @@
+# No container may be larger than a sandbox: see apps/runner/src/providers/k8s.ts.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: sandbox
+  namespace: forge-sandbox
+spec:
+  limits:
+    - type: Container
+      max: &sandbox
+        cpu: "1"
+        memory: 1536Mi
+        ephemeral-storage: 64Mi
+      default: *sandbox
+      defaultRequest:
+        cpu: 250m
+        memory: 512Mi
+        ephemeral-storage: 64Mi

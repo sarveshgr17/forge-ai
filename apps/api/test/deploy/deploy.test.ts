@@ -48,6 +48,12 @@ it("answers 202 with a job ID, and queues the deploy and its reaping", async () 
   expect(reap?.delay).toBeGreaterThan(29 * MINUTE);
 });
 
+it("records the provider that is configured", async () => {
+  const api = await startWithProject({ ...testConfig, sandbox: { ...testConfig.sandbox, provider: "K8S" } });
+  await deployTo(api.ada, api.project.id);
+  expect(await liveSessions(api, { projectId: api.project.id })).toMatchObject([{ provider: "K8S" }]);
+});
+
 it("refuses a VIEWER and an outsider, and creates nothing", async () => {
   const api = await startWithProject();
   const [viewer, outsider] = await Promise.all([createActor(api.app), createActor(api.app)]);

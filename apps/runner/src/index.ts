@@ -1,12 +1,11 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Docker from "dockerode";
 import { Redis } from "ioredis";
 import { pino } from "pino";
 import { createInternalApi } from "./api.ts";
 import { loadConfig } from "./config.ts";
-import { createDockerProvider } from "./providers/docker.ts";
+import { createProvider } from "./providers/index.ts";
 import { createRoutes } from "./routes.ts";
 import { startRunner } from "./worker.ts";
 
@@ -20,13 +19,9 @@ const log = pino({ level: config.logLevel });
 const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
 redis.on("error", (error) => { log.error({ err: error }, "Redis connection error"); });
 
-const { hostname: host, port } = config.dockerApiUrl;
-// The first version of the API with isolated bridges. The socket proxy needs a version in the URL.
-const docker = new Docker({ protocol: "http", host, port, version: "v1.48" });
-
 const runner = await startRunner({
   api: createInternalApi(config.api),
-  provider: createDockerProvider({ docker, namespace: "forge-sandbox" }),
+  provider: createProvider(config.provider),
   routes: createRoutes(redis),
   log,
   redis,
@@ -34,7 +29,7 @@ const runner = await startRunner({
   concurrency: config.concurrency,
 });
 writeFileSync(READY_FILE, "");
-log.info("Waiting for jobs");
+log.info({ provider: config.provider.kind }, "Waiting for jobs");
 
 function shutDown(signal: NodeJS.Signals): void {
   log.info({ signal }, "Shutting down");

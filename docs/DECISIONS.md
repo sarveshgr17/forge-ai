@@ -359,3 +359,43 @@ It joins the Compose network and finds the services there under their public nam
 ## D69: React Router stays at 7, and Tailwind is configured in CSS
 
 **Why:** React Router 8 needs React 19, and SPEC says 18. Tailwind 4 has its theme in `brand/tokens.css`, so there is no `tailwind.config.ts` as listed in PLAN.
+
+## D70: On Kubernetes a sandbox is one pod and nothing else
+
+One headless Service, `sandboxes`, gives every pod a host name of its own. The preview proxy uses that name.
+
+**Why:** With a Service for each sandbox, a crash could leave one without the other, and the runner would need rights to Services too. The address of a pod is no target, because the cluster gives it to another pod later.
+
+## D71: Sandboxes on Kubernetes can reach every public IPv4 address on port 443, not only the npm registry
+
+Private, link-local, metadata and other reserved ranges are blocked, and so are all other ports and IPv6. DNS goes to the cluster's resolver only.
+
+**Why:** PLAN and SPEC ask for a NetworkPolicy, which knows addresses but not names, and the registry's addresses change. So this is weaker than in Docker (D8): code in a sandbox can send data out, or call any public HTTPS service. The project's own files are all that it has to send. Running the proxy of `infra/egress-proxy` in the cluster would close this.
+
+## D72: The runner hands over a pod only after it has seen that the pod is isolated
+
+It waits until the pod can no longer connect to the Kubernetes API, and otherwise fails the deploy.
+
+**Why:** Policies apply a moment after a pod starts. Some clusters accept them and never enforce them, which nothing else would reveal. The check covers one private address; `pnpm test:k8s` covers the ranges.
+
+## D73: The files of a sandbox are in memory on Kubernetes too
+
+They are `emptyDir` volumes of 640 MB and 256 MB, which count towards the memory limit of 1.5 GB. There is no limit on the number of processes.
+
+**Why:** The size of a volume on disk is only checked now and then, by evicting the pod, while memory is full at once. Kubernetes sets the number of processes per node, not per pod (`podPidsLimit` of the kubelet), so nodes should set it.
+
+## D74: A pod ends itself after 250 minutes
+
+**Why:** This is for when both the reaper and the reconciler fail, so it must come after the longest session (D43). If `SANDBOX_MAX_LIFETIME_MINUTES` is raised above 240, `POD_DEADLINE_S` in the runner must grow with it.
+
+## D75: Both providers share the commands that they run in a sandbox
+
+Unpacking, installing, starting and waiting are in `providers/commands.ts`. A provider only says how to run a command.
+
+**Why:** Otherwise a fix to one could be missed in the other. The names of deleted files now travel as input instead of as arguments, because Kubernetes puts arguments into a URL.
+
+## D76: `pnpm test:k8s` uses the manifests of `infra/k8s`, moved to namespaces of its own, and the runner's own rights
+
+It refuses clusters that are not on this machine, unless `K8S_TEST_CONTEXT` names the current context. A registry in Compose, on port 5001, hands the sandbox image to the cluster. It is not part of `pnpm test`.
+
+**Why:** Tests as administrator, or with policies of their own, would not notice a mistake in the real ones. k3s does not see Docker's images, and importing them needs root.
