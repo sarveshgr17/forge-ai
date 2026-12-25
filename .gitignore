@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Environment (only the example is committed)
+.env
+.env.*
+!.env.example
+
+# Tests
+coverage/
+
+# Logs
+logs/
+*.log
+
+# Generated Prisma client
+apps/api/src/generated/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

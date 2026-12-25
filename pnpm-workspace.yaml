@@ -1,0 +1,13 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# Single source for versions used by more than one package. See docs/PLAN.md, "Version pins".
+catalog:
+  typescript: 6.0.3
+  vitest: ^5.1.0
+  vite: ^6.4.0
+  zod: ^4.0.0
+
+onlyBuiltDependencies:
+  - esbuild
