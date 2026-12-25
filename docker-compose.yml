@@ -12,6 +12,7 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    networks: [database] # out of the runner's reach
     healthcheck:
       # Over TCP: the temporary server used during initdb listens on the socket only,
       # so a socket check can report healthy just before that server restarts.
@@ -82,6 +83,121 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  # Its internal port, 3001, is not published. Only containers on the default network reach it.
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    init: true
+    # M9 moves migrations out of the start command.
+    command:
+      - /bin/sh
+      - -euc
+      - |
+        if [ -z "$$JWT_PRIVATE_KEY" ]; then
+          export "$$(node ../../scripts/generate-keys.ts)"
+        fi
+        ./node_modules/.bin/prisma migrate deploy
+        exec node src/server.ts
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      create-bucket: { condition: service_healthy }
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      INTERNAL_HOST: 0.0.0.0
+      INTERNAL_PORT: "3001"
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-forge-local-internal-token-0123456789}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge-local-password}@postgres:5432/${POSTGRES_DB:-forge}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://rustfs:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-forge}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-forge-local}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-forge-local-secret}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+      # Without one, each start makes its own, which signs everyone out for a moment.
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gemini-3.8-flash}
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    networks: [default, database]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  runner:
+    build:
+      context: .
+      dockerfile: apps/runner/Dockerfile
+    init: true
+    depends_on:
+      api: { condition: service_healthy }
+      docker-socket-proxy: { condition: service_started }
+      egress-proxy: { condition: service_healthy }
+    environment:
+      INTERNAL_API_URL: http://api:3001
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-forge-local-internal-token-0123456789}
+      REDIS_URL: redis://redis:6379
+      DOCKER_API_URL: http://docker-socket-proxy:2375
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [default, docker-api]
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/runner-ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # The only container that has the Docker socket. Apart from creating containers and networks,
+  # the runner can only touch what is named like a sandbox, and it cannot mount host folders.
+  docker-socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    user: "0:0" # to open the socket; it has no capabilities
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=runner
+      - -allowbindmountfrom=/none
+      - -allowGET=/v1\.[0-9]+/(containers/json|networks|(containers|networks)/forge-sandbox-[a-z0-9-]+(/json)?|exec/[a-f0-9]+/json)
+      - -allowPOST=/v1\.[0-9]+/(containers/create|containers/forge-sandbox-[a-z0-9-]+/(start|exec|wait)|exec/[a-f0-9]+/start|networks/create|networks/forge-sandbox-[a-z0-9-]+/(connect|disconnect))
+      - -allowDELETE=/v1\.[0-9]+/(containers|networks)/forge-sandbox-[a-z0-9-]+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+
+  # The runner connects this to the network of each sandbox.
+  egress-proxy:
+    build: infra/egress-proxy
+    labels:
+      forge.egress-proxy: "true"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [egress]
+
+  # Only here so that `up --build` also builds the image that sandboxes use.
+  sandbox-image:
+    build: infra/sandbox
+    image: forge-sandbox:local
+    scale: 0
+
+networks:
+  database:
+  egress:
+  docker-api:
+    internal: true
 
 volumes:
   postgres-data:

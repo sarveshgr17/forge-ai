@@ -12,6 +12,7 @@ it.each([
   "S3_BUCKET",
   "S3_ACCESS_KEY_ID",
   "S3_SECRET_ACCESS_KEY",
+  "INTERNAL_API_TOKEN",
 ])(
   "names %s when it is missing or empty",
   (name) => {
@@ -30,4 +31,10 @@ it("refuses a key that is not Ed25519, without printing it", () => {
 
 it("refuses a web origin with a path", () => {
   expect(() => loadConfig({ ...testEnv, WEB_ORIGIN: "https://forge.test/app" })).toThrow("WEB_ORIGIN");
+});
+
+it("refuses a short internal token, without printing it", () => {
+  const load = () => loadConfig({ ...testEnv, INTERNAL_API_TOKEN: "too-short" });
+  expect(load).toThrow("INTERNAL_API_TOKEN");
+  expect(load).not.toThrow("too-short");
 });

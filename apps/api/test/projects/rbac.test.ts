@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.ts";
 import { registerProjectAccess } from "../../src/plugins/project-access.ts";
 import { reply, scriptedModel } from "../ai/model.ts";
+import { createSession } from "../deploy/helpers.ts";
 import {
   type Actor,
   createActor,
@@ -21,6 +22,8 @@ interface Target {
   headId: string;
   /** Another member, an EDITOR. */
   memberId: string;
+  /** A deploy that has ended, so that its stream ends too. */
+  jobId: string;
   /** Has an account but no membership. */
   invitee: Actor;
 }
@@ -87,6 +90,8 @@ const ROUTES: Row[] = [
     success: 200,
     body: () => ({ message: "Hi" }),
   },
+  { method: "POST", url: "/api/projects/:projectId/deploy", role: "EDITOR", success: 202 },
+  { method: "GET", url: "/api/projects/:projectId/deploy/:jobId/stream", role: "VIEWER", success: 200 },
 ];
 
 const RANK = { VIEWER: 0, EDITOR: 1, OWNER: 2 };
@@ -119,14 +124,16 @@ async function createTarget(): Promise<Target> {
     ...ROLES.map((role) => setRole(app, projectId, actors[role], role)),
     setRole(app, projectId, member, "EDITOR"),
   ]);
-  return { projectId, headId, memberId: member.userId, invitee };
+  const { jobId } = await createSession(app, { projectId, userId: owner.userId, status: "FAILED" });
+  return { projectId, headId, memberId: member.userId, jobId, invitee };
 }
 
 function send(actor: Actor, row: Row, target: Target): Promise<LightMyRequestResponse> {
   const url = row.url
     .replace(":projectId", target.projectId)
     .replace(":userId", target.memberId)
-    .replace(":snapshotId", target.headId);
+    .replace(":snapshotId", target.headId)
+    .replace(":jobId", target.jobId);
   return actor.send(row.method, url + (row.query ?? ""), row.body?.(target));
 }
 

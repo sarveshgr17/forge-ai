@@ -2,6 +2,7 @@ import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import type { S3Config } from "./lib/s3.ts";
 import type { AiConfig } from "./modules/ai/model.ts";
+import type { SandboxLimits } from "./modules/projects/sandboxes.ts";
 
 function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyObject {
   try {
@@ -45,6 +46,16 @@ const envSchema = z.object({
   /** Without one the API still runs, but chat answers 503. */
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().default(""),
   AI_MODEL: z.string().min(1).max(100).default("gemini-3.8-flash"),
+  /** A second listener, for apps/runner only. Never publish its port. */
+  INTERNAL_HOST: z.string().min(1).default("127.0.0.1"),
+  INTERNAL_PORT: z.coerce.number().int().min(0).max(65_535).default(3001),
+  INTERNAL_API_TOKEN: z.string().min(32),
+  /** Must be the same for the API and the runner. */
+  QUEUE_PREFIX: z.string().min(1).default("forge:jobs"),
+  SANDBOX_MAX_PER_USER: z.coerce.number().int().positive().default(2),
+  SANDBOX_IDLE_TTL_MINUTES: z.coerce.number().positive().default(30),
+  /** A sandbox ends after this long, however busy it is. */
+  SANDBOX_MAX_LIFETIME_MINUTES: z.coerce.number().positive().default(240),
 });
 
 export interface Config {
@@ -58,6 +69,9 @@ export interface Config {
   trustProxy: string | false;
   jwt: { privateKey: KeyObject; publicKey: KeyObject; issuer: string; audience: string };
   ai: AiConfig;
+  internal: { host: string; port: number; token: string };
+  queuePrefix: string;
+  sandbox: SandboxLimits;
 }
 
 /** Throws an error that names every invalid variable, but never its value. */
@@ -89,5 +103,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       audience: data.JWT_AUDIENCE,
     },
     ai: { apiKey: data.GOOGLE_GENERATIVE_AI_API_KEY, model: data.AI_MODEL },
+    internal: {
+      host: data.INTERNAL_HOST,
+      port: data.INTERNAL_PORT,
+      token: data.INTERNAL_API_TOKEN,
+    },
+    queuePrefix: data.QUEUE_PREFIX,
+    sandbox: {
+      maxPerUser: data.SANDBOX_MAX_PER_USER,
+      idleTtlMs: data.SANDBOX_IDLE_TTL_MINUTES * 60_000,
+      maxLifetimeMs: data.SANDBOX_MAX_LIFETIME_MINUTES * 60_000,
+    },
   };
 }

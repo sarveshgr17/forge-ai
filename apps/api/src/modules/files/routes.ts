@@ -17,7 +17,9 @@ export function registerFileRoutes(app: FastifyInstance): void {
     service.readFile(app, request.projectId, readFileSchema.parse(request.query)),
   );
 
-  app.put(FILES, EDITOR, (request) =>
-    service.saveFile(app, request, saveFileSchema.parse(request.body)),
-  );
+  app.put(FILES, EDITOR, async (request) => {
+    const snapshot = await service.saveFile(app, request, saveFileSchema.parse(request.body));
+    await app.sandboxes.push(request.projectId);
+    return snapshot;
+  });
 }

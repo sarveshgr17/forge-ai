@@ -193,3 +193,71 @@ An abort, a timeout or a shutdown costs the prompt and the output so far, both e
 ## D39: Without a Gemini key the API starts, and chat answers 503
 
 **Why:** Everything else can be developed and tested without a key.
+
+## D40: A deploy locks the user first, then the project
+
+The user's row lock makes the sandbox cap hold when deploys run at once. The project's makes a redeploy replace exactly one sandbox.
+
+**Why:** A quota reservation locks the user and then refers to the project. The opposite order here could deadlock with a chat by the same user.
+
+## D41: Only the API ends a session, and it does so before the sandbox is removed
+
+The reap job asks the API whether the time is up. If activity has extended it, the job is delayed again. Every minute the runner also compares its sandboxes with the live sessions and removes the rest.
+
+**Why:** Deciding in one database update leaves no gap in which last-second activity is lost. The cost is that a slot is free a moment before its container is gone.
+
+## D42: Redeploying replaces the project's sandbox, even at the cap, and the preview gets a new slug
+
+**Why:** SPEC 3.4 does not say. Refusing would leave users at the cap unable to refresh a preview. The running preview is lost even if the new deploy then fails.
+
+## D43: A sandbox ends 30 minutes after the last activity, and 4 hours after it was created at the latest
+
+Until the preview proxy exists (M6), only pushed edits count as activity.
+
+**Why:** SPEC gives the idle time but no maximum. Without one, a tab left open would keep a sandbox forever.
+
+## D44: Deploy progress is read from Postgres; Redis only says when to look
+
+A stream sends every step up to the current one, so a client can connect late or again. A session that was replaced, deleted or has expired ends its stream with `failed`.
+
+**Why:** A lost Redis message then costs nothing, and there is no second copy of the state.
+
+## D45: An edit pushes everything that changed since the last push, one push at a time
+
+Edits made during a deploy are pushed when it is ready. A changed `package.json` or lockfile also runs `npm install`. As in SPEC 3.2, only manual edits cause a push; the changes of AI turns and restores arrive with the next edit or deploy.
+
+**Why:** Sending single files could apply two quick edits in the wrong order.
+
+## D46: Docker sandboxes need Docker 28 or later
+
+Their networks are internal and use the `isolated` gateway mode, so the bridge has no address.
+
+**Why:** On an ordinary internal network a sandbox can still reach the host through the bridge's address. Docker's default address pools allow about 30 networks, and so about that many sandboxes per machine.
+
+## D47: A Docker sandbox keeps its files in memory: 640 MB for the project and 256 MB for `/tmp`
+
+Both count towards its limit of 1.5 GB. Files arrive as a tar on the input of a command in the container, because Docker cannot copy into such a mount.
+
+**Why:** Docker volumes have no size limit, so one project could fill the host's disk, and they would have to be cleaned up.
+
+## D48: The socket proxy lets the runner touch only containers and networks that are named like a sandbox
+
+It cannot read, enter or remove other containers, and it cannot mount host folders.
+
+**Why:** Otherwise a compromised runner could read the API's credentials from its container. What remains: the proxy does not check the other options of a new container, so a compromised runner could still create a privileged one. The runner is trusted code, and production uses Kubernetes (M8).
+
+## D49: Compose runs the API and the runner from simple images, and applies migrations when the API starts
+
+Postgres is on a network that the runner is not on. Without a `JWT_PRIVATE_KEY`, each start of the API container makes its own, so access tokens end with it and clients must refresh. `sandbox-image` runs no container; it is there so that `up --build` builds the image.
+
+**Why:** `docker compose up` works without a `.env`, and no private key is committed. M9 replaces the images and moves the migrations.
+
+## D50: The dev server is told to accept its container name as a host name
+
+The runner sets `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`, which Vite provides for hosting platforms.
+
+**Why:** Vite answers 403 to unknown host names. The preview proxy must send this name, not the public one, as `Host`.
+
+## D51: Runner and API tests use queues and container names of their own
+
+**Why:** The Compose runner is up during `pnpm test`. It would take the tests' jobs, and remove their sandboxes as orphans.

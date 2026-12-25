@@ -10,6 +10,7 @@ import type { PrismaClient } from "../../lib/prisma.ts";
 import type { BlobStore } from "../../lib/s3.ts";
 import { commitSnapshot } from "../snapshots/commit.ts";
 import { lockProject } from "./lock.ts";
+import type { Sandboxes } from "./sandboxes.ts";
 import type { TemplateFile } from "./template.ts";
 
 function toProject(row: ProjectRow, role: ProjectRole): Project {
@@ -90,9 +91,15 @@ export async function renameProject(
 }
 
 /** Blobs stay in storage, because other projects may use the same ones. */
-export async function deleteProject(prisma: PrismaClient, projectId: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await lockProject(tx, projectId);
+export async function deleteProject(
+  { prisma, sandboxes }: { prisma: PrismaClient; sandboxes: Sandboxes },
+  projectId: string,
+): Promise<void> {
+  const session = await prisma.$transaction(async (tx) => {
+    await lockProject(tx, projectId); // no deploy can start now
+    const live = await tx.sandboxSession.findFirst({ where: { projectId, endedAt: null } });
     await tx.project.delete({ where: { id: projectId } });
+    return live;
   });
+  if (session) await sandboxes.remove(session);
 }

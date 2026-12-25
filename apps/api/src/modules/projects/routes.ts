@@ -48,7 +48,7 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.delete(PROJECT, OWNER, async (request, reply) => {
-    await service.deleteProject(prisma, request.projectId);
+    await service.deleteProject(app, request.projectId);
     return reply.code(204).send();
   });
 

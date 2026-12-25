@@ -9,7 +9,8 @@ import {
   snapshotDetailSchema,
 } from "@forge/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { onTestFinished } from "vitest";
+import { Redis } from "ioredis";
+import { afterAll, onTestFinished } from "vitest";
 import { buildApp } from "../src/app.ts";
 import { type Config, loadConfig } from "../src/config.ts";
 import { testDatabaseUrl, testRedisUrl, testS3Env } from "./services.ts";
@@ -18,7 +19,12 @@ export const WEB_ORIGIN = "https://forge.test";
 export const REFRESH_COOKIE = "forge_refresh";
 export const PASSWORD = "correct horse battery";
 
+export const INTERNAL_TOKEN = "test-internal-token-0123456789abcdef";
+
 const { privateKey } = generateKeyPairSync("ed25519");
+
+/** Each test file has its own job queues, so a runner that is up never sees these jobs. */
+const QUEUE_PREFIX = `forge-test:${randomUUID()}`;
 
 export const testEnv = {
   DATABASE_URL: testDatabaseUrl,
@@ -26,12 +32,21 @@ export const testEnv = {
   WEB_ORIGIN,
   JWT_PRIVATE_KEY: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
   LOG_LEVEL: "silent",
+  INTERNAL_API_TOKEN: INTERNAL_TOKEN,
+  QUEUE_PREFIX,
   ...testS3Env,
 };
 export const testConfig = loadConfig(testEnv);
 
 /** Settings under which every S3 request is refused. */
 export const storageDownConfig = loadConfig({ ...testEnv, S3_ENDPOINT: "http://127.0.0.1:1" });
+
+afterAll(async () => {
+  const redis = new Redis(testRedisUrl);
+  const keys = await redis.keys(`${QUEUE_PREFIX}:*`);
+  if (keys.length > 0) await redis.del(keys);
+  redis.disconnect();
+});
 
 /** An app that closes with the current test. `extend` can add routes before it starts. */
 export async function startApp(

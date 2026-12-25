@@ -7,7 +7,7 @@ import { dailyTokenLimit } from "./plans.ts";
 export const RESERVATION_TTL_MS = 15 * 60_000;
 
 /** One user's requests queue for the same row, so they may wait longer than Prisma's 2 seconds. */
-const QUEUEING = { maxWait: 10_000, timeout: 10_000 };
+export const QUEUEING = { maxWait: 10_000, timeout: 10_000 };
 
 export interface TokenUsage {
   promptTokens: number;
@@ -21,11 +21,12 @@ export const quotaExceeded = () =>
   new DomainError("QUOTA_EXCEEDED", "You have reached today's AI limit. It resets at midnight UTC.");
 
 /**
- * Lets one change to a user's reservations happen at a time. NO KEY, because inserting a row
- * that refers to the user, such as a snapshot, must not wait for this: that insert may hold
- * the project that a reservation refers to, and the two would deadlock.
+ * Lets one change to a user's reservations, or sandboxes, happen at a time. NO KEY, because
+ * inserting a row that refers to the user, such as a snapshot, must not wait for this: that
+ * insert may hold the project that a reservation refers to, and the two would deadlock. For
+ * the same reason, whoever locks a project too must lock the user first.
  */
-async function lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+export async function lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
   await tx.$queryRaw`SELECT 1 FROM "User" WHERE "id" = ${userId}::uuid FOR NO KEY UPDATE`;
 }
 

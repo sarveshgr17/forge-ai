@@ -3,16 +3,20 @@ import { DomainError } from "@forge/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Redis } from "ioredis";
 import type { Config } from "./config.ts";
+import { createJobs, type Jobs } from "./lib/jobs.ts";
 import { createPrisma, type PrismaClient } from "./lib/prisma.ts";
 import { createRedis } from "./lib/redis.ts";
 import { type BlobStore, createBlobStore } from "./lib/s3.ts";
+import { createSignals, type Signals } from "./lib/signals.ts";
 import { type ChatModel, createChatModel } from "./modules/ai/model.ts";
 import { registerChatRoutes } from "./modules/ai/routes.ts";
 import { registerAuthRoutes } from "./modules/auth/routes.ts";
 import { startSweep } from "./modules/billing/sweep.ts";
 import { registerFileRoutes } from "./modules/files/routes.ts";
 import { registerHealthRoutes } from "./modules/health/routes.ts";
+import { registerDeployRoutes } from "./modules/projects/deploy.ts";
 import { registerProjectRoutes } from "./modules/projects/routes.ts";
+import { createSandboxes, type Sandboxes } from "./modules/projects/sandboxes.ts";
 import { registerSnapshotRoutes } from "./modules/snapshots/routes.ts";
 import { registerAuth } from "./plugins/auth.ts";
 import { handleError, registerErrors } from "./plugins/errors.ts";
@@ -26,6 +30,9 @@ declare module "fastify" {
     prisma: PrismaClient;
     redis: Redis;
     blobs: BlobStore;
+    jobs: Jobs;
+    signals: Signals;
+    sandboxes: Sandboxes;
   }
 }
 
@@ -46,12 +53,18 @@ export async function buildApp(
     },
   });
 
+  const onError = (error: Error) => { app.log.error({ err: error }, "Redis connection error"); };
   const redis = createRedis(config.redisUrl);
-  redis.on("error", (error) => { app.log.error({ err: error }, "Redis connection error"); });
+  redis.on("error", onError);
   app.decorate("prisma", createPrisma(config.databaseUrl));
   app.decorate("redis", redis);
   app.decorate("blobs", createBlobStore(config.s3));
+  app.decorate("jobs", createJobs(redis, config.queuePrefix, onError));
+  app.decorate("signals", createSignals(redis, onError));
+  app.decorate("sandboxes", createSandboxes(app, config.sandbox));
   app.addHook("onClose", async () => {
+    await app.jobs.close();
+    app.signals.close();
     app.blobs.close();
     redis.disconnect();
     await app.prisma.$disconnect();
@@ -68,6 +81,7 @@ export async function buildApp(
   registerHealthRoutes(app);
   await registerAuthRoutes(app, config.jwt);
   await registerProjectRoutes(app);
+  registerDeployRoutes(app);
   registerFileRoutes(app);
   registerSnapshotRoutes(app);
   registerChatRoutes(app, model);
