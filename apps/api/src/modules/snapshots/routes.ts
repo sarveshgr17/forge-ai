@@ -33,7 +33,7 @@ export function registerSnapshotRoutes(app: FastifyInstance): void {
     const snapshotId = snapshotIdOf(request.params);
     const { baseSnapshotId } = restoreSnapshotSchema.parse(request.body);
     const snapshot = await service.restoreSnapshot(
-      prisma,
+      app,
       { projectId, snapshotId },
       { userId, baseSnapshotId },
     );

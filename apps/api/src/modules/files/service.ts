@@ -5,8 +5,10 @@ import {
   type SaveFileInput,
   type Snapshot,
 } from "@forge/shared";
+import type { Redis } from "ioredis";
 import type { PrismaClient } from "../../lib/prisma.ts";
 import type { BlobStore } from "../../lib/s3.ts";
+import { refuseDuringGeneration } from "../ai/lock.ts";
 import { commitSnapshot, staleSnapshot } from "../snapshots/commit.ts";
 import { getHead, getSnapshot } from "../snapshots/service.ts";
 
@@ -31,7 +33,7 @@ export async function readFile(
 
 /** Commits one file, new or changed, as a new snapshot. */
 export async function saveFile(
-  { prisma, blobs }: Stores,
+  { prisma, blobs, redis }: Stores & { redis: Redis },
   { projectId, userId }: { projectId: string; userId: string },
   { path, content, baseSnapshotId }: SaveFileInput,
 ): Promise<Snapshot> {
@@ -44,7 +46,14 @@ export async function saveFile(
   const { sha256, sizeBytes } = await blobs.put(content);
   const files = head.files.filter((file) => file.path !== path);
   files.push({ path, sha256, sizeBytes });
-  return prisma.$transaction((tx) =>
-    commitSnapshot(tx, { projectId, baseSnapshotId, source: "MANUAL", authorId: userId, files }),
-  );
+  return prisma.$transaction(async (tx) => {
+    await refuseDuringGeneration(tx, redis, projectId);
+    return commitSnapshot(tx, {
+      projectId,
+      baseSnapshotId,
+      source: "MANUAL",
+      authorId: userId,
+      files,
+    });
+  });
 }

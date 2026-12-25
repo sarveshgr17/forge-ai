@@ -78,6 +78,10 @@ describe("chatRequestSchema", () => {
   ])("message of %i characters: valid=%s", (length, valid) => {
     expect(chatRequestSchema.safeParse({ message: chars(length) }).success).toBe(valid);
   });
+
+  it.each(["a\0b", "\ud800"])("rejects text that cannot be stored: %j", (message) => {
+    expect(chatRequestSchema.safeParse({ message }).success).toBe(false);
+  });
 });
 
 describe("createProjectSchema", () => {

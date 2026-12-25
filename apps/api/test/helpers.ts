@@ -109,19 +109,23 @@ export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export interface Actor {
   userId: string;
   email: string;
+  /** The header that `send` signs in with. */
+  authorization: string;
   send: (method: Method, url: string, body?: object) => Promise<LightMyRequestResponse>;
 }
 
 export async function createActor(app: FastifyInstance): Promise<Actor> {
   const { user, accessToken, email } = await signup(app);
+  const authorization = `Bearer ${accessToken}`;
   return {
     userId: user.id,
     email,
+    authorization,
     send: (method, url, body) =>
       app.inject({
         method,
         url,
-        headers: { authorization: `Bearer ${accessToken}` },
+        headers: { authorization },
         ...(body === undefined ? {} : { payload: body }),
       }),
   };

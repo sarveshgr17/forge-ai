@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-export const chatRequestSchema = z.object({ message: z.string().min(1).max(8000) });
+export const chatRequestSchema = z.object({
+  message: z
+    .string()
+    .min(1)
+    .max(8000)
+    // Postgres stores neither, so the message could not be saved with the reply.
+    .refine((text) => text.isWellFormed() && !text.includes("\0"), "Message must be valid text"),
+});
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
 
 export const chatRoleSchema = z.enum(["USER", "ASSISTANT"]);

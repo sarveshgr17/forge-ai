@@ -13,6 +13,7 @@
     "db:generate": "prisma generate"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.149",
     "@aws-sdk/client-s3": "^3.1197.0",
     "@aws-sdk/s3-request-presigner": "^3.1197.0",
     "@fastify/cookie": "^11.1.6",
@@ -21,6 +22,7 @@
     "@node-rs/argon2": "^2.2.2",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "ai": "^7.1.20",
     "fastify": "^5.12.10",
     "ioredis": "^6.2.0",
     "jose": "^6.3.1",

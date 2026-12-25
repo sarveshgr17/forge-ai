@@ -16,13 +16,19 @@ export async function registerRateLimit(app: FastifyInstance): Promise<void> {
 /** 10 requests a minute per IP, counted separately for each route. */
 export const AUTH_RATE_LIMIT = { max: 10, timeWindow: 60_000 };
 
-/**
- * 10 requests a minute per user. Adding a member reveals whether an email has an account,
- * so this limits how fast addresses can be tried. Runs once `userId` is known.
- */
-export const MEMBER_LOOKUP_RATE_LIMIT: RateLimitOptions = {
+/** 10 requests a minute per user, separately for each route. Runs once `userId` is known. */
+const PER_USER: RateLimitOptions = {
   max: 10,
   timeWindow: 60_000,
   hook: "preHandler",
   keyGenerator: (request) => request.userId,
 };
+
+/**
+ * Adding a member reveals whether an email has an account, so this limits how fast addresses
+ * can be tried.
+ */
+export const MEMBER_LOOKUP_RATE_LIMIT = PER_USER;
+
+/** One count for all of the user's projects. */
+export const CHAT_RATE_LIMIT = PER_USER;

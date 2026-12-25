@@ -6,7 +6,10 @@ import type { Config } from "./config.ts";
 import { createPrisma, type PrismaClient } from "./lib/prisma.ts";
 import { createRedis } from "./lib/redis.ts";
 import { type BlobStore, createBlobStore } from "./lib/s3.ts";
+import { type ChatModel, createChatModel } from "./modules/ai/model.ts";
+import { registerChatRoutes } from "./modules/ai/routes.ts";
 import { registerAuthRoutes } from "./modules/auth/routes.ts";
+import { startSweep } from "./modules/billing/sweep.ts";
 import { registerFileRoutes } from "./modules/files/routes.ts";
 import { registerHealthRoutes } from "./modules/health/routes.ts";
 import { registerProjectRoutes } from "./modules/projects/routes.ts";
@@ -26,8 +29,14 @@ declare module "fastify" {
   }
 }
 
-/** Builds the API without listening. Closing the app closes its connections. */
-export async function buildApp(config: Config): Promise<FastifyInstance> {
+/**
+ * Builds the API without listening. Closing the app closes its connections. Tests pass a fake
+ * `model`; otherwise it comes from the configuration.
+ */
+export async function buildApp(
+  config: Config,
+  { model = createChatModel(config.ai) }: { model?: ChatModel | undefined } = {},
+): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: config.logLevel },
     trustProxy: config.trustProxy,
@@ -61,5 +70,7 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   await registerProjectRoutes(app);
   registerFileRoutes(app);
   registerSnapshotRoutes(app);
+  registerChatRoutes(app, model);
+  startSweep(app);
   return app;
 }

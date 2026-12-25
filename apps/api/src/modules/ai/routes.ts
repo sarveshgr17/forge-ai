@@ -1,0 +1,34 @@
+import { chatRequestSchema, DomainError } from "@forge/shared";
+import type { FastifyInstance } from "fastify";
+import { CHAT_RATE_LIMIT } from "../../plugins/rate-limit.ts";
+import type { ChatModel } from "./model.ts";
+import { createChatService } from "./service.ts";
+
+export function registerChatRoutes(app: FastifyInstance, model: ChatModel | undefined): void {
+  const chat = createChatService(app);
+  // Before the server waits for open connections, because a turn holds one.
+  app.addHook("preClose", () => chat.close());
+
+  app.post(
+    "/api/projects/:projectId/chat/stream",
+    { config: { projectRole: "EDITOR", rateLimit: CHAT_RATE_LIMIT } },
+    async (request, reply) => {
+      const { message } = chatRequestSchema.parse(request.body);
+      if (!model) throw new DomainError("SERVICE_UNAVAILABLE", "AI chat is not set up on this server");
+
+      const controller = new AbortController();
+      reply.raw.once("close", () => {
+        if (!reply.raw.writableFinished) controller.abort(); // the client is gone
+      });
+      const { projectId, userId, log } = request;
+      const stream = await chat.start({ projectId, userId, message, model, controller, log });
+      return reply
+        .headers({
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache, no-transform",
+          "x-accel-buffering": "no",
+        })
+        .send(stream);
+    },
+  );
+}

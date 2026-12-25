@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fast
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.ts";
 import { registerProjectAccess } from "../../src/plugins/project-access.ts";
+import { reply, scriptedModel } from "../ai/model.ts";
 import {
   type Actor,
   createActor,
@@ -79,6 +80,13 @@ const ROUTES: Row[] = [
     success: 201,
     body: ({ headId }) => ({ baseSnapshotId: headId }),
   },
+  {
+    method: "POST",
+    url: "/api/projects/:projectId/chat/stream",
+    role: "EDITOR",
+    success: 200,
+    body: () => ({ message: "Hi" }),
+  },
 ];
 
 const RANK = { VIEWER: 0, EDITOR: 1, OWNER: 2 };
@@ -92,7 +100,7 @@ let outsider: Actor;
 let invitee: Actor;
 
 beforeAll(async () => {
-  app = await buildApp(testConfig);
+  app = await buildApp(testConfig, { model: scriptedModel(reply()) });
   await app.ready();
   const create = () => createActor(app);
   const [creator, OWNER, EDITOR, VIEWER, ...others] = await Promise.all([

@@ -4,8 +4,10 @@ import {
   type Snapshot,
   type SnapshotDetail,
 } from "@forge/shared";
+import type { Redis } from "ioredis";
 import type { Prisma } from "../../generated/prisma/client.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
+import { refuseDuringGeneration } from "../ai/lock.ts";
 import { commitSnapshot, toSnapshot } from "./commit.ts";
 
 const WITH_FILES = {
@@ -51,21 +53,22 @@ export async function getHead(prisma: PrismaClient, projectId: string): Promise<
 
 /** Adds a new head with the target's files. History is never rewritten. */
 export async function restoreSnapshot(
-  prisma: PrismaClient,
+  { prisma, redis }: { prisma: PrismaClient; redis: Redis },
   target: { projectId: string; snapshotId: string },
   { userId, baseSnapshotId }: { userId: string; baseSnapshotId: string },
 ): Promise<Snapshot> {
   const { projectId, snapshotId } = target;
   // Safe to read before the transaction, because snapshots never change.
   const { id: restoredFromId, files } = await getSnapshot(prisma, projectId, snapshotId);
-  return prisma.$transaction((tx) =>
-    commitSnapshot(tx, {
+  return prisma.$transaction(async (tx) => {
+    await refuseDuringGeneration(tx, redis, projectId);
+    return commitSnapshot(tx, {
       projectId,
       baseSnapshotId,
       source: "RESTORE",
       authorId: userId,
       restoredFromId,
       files,
-    }),
-  );
+    });
+  });
 }

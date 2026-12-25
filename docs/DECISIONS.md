@@ -153,3 +153,43 @@ Blobs are also stored as `application/octet-stream`.
 It is read once at startup, and is not linted with the rest of the repo.
 
 **Why:** Sandboxes install with npm (D8), and the template must stand alone. Existing projects keep the template they started with.
+
+## D32: The generation lock is a Redis key that expires after 30 seconds and is renewed every 10
+
+Manual edits and restores look at it after taking the project's row lock. A turn takes the key first, then waits for the row lock once before it reads the head.
+
+**Why:** After a crash the project is free again within 30 seconds, not when the reservation expires. The opposite order on the two sides leaves no gap: either the edit sees the turn, or the turn sees the edit. If Redis loses the key, the head's compare-and-swap (D2) still prevents a lost update.
+
+## D33: A turn commits only if the model finished, or used all 10 steps
+
+If the reply is cut off, blocked or left incomplete, or the quota runs out between steps, the turn is FAILED and its files are discarded.
+
+**Why:** Same reason as D3. The step limit is the exception because SPEC 3.3 counts it as the end of a turn, and the result can be rolled back. The quota is only checked when the model wants another step, so a turn that just finished is never thrown away for it.
+
+## D34: Each step reserves its estimated prompt plus the full 32,768 output tokens
+
+Estimates count 3 bytes a token. A user with fewer tokens left than that gets 429 although the limit is not quite used up. Limits are 1 million tokens a day for FREE and 10 million for PRO (`billing/plans.ts`); SPEC gives no numbers.
+
+**Why:** The provider enforces the output limit, so only an error in the prompt estimate can overshoot the quota.
+
+## D35: A crashed turn is charged its whole reservation
+
+**Why:** What it used is unknown, and charging nothing would make crashes free. The sweep does not change the user's total, because open reservations already count in full.
+
+## D36: An interrupted step is charged if we ended the call, but not if the provider refused it
+
+An abort, a timeout or a shutdown costs the prompt and the output so far, both estimated. A provider error before any output costs nothing.
+
+**Why:** Providers bill a call that the client drops, but not one that they reject.
+
+## D37: The user's role is checked again when a turn commits files
+
+**Why:** Unlike a manual edit (D27), a turn can last 10 minutes, which is long enough for a removed member to still change the project.
+
+## D38: Unfinished turns stay in the history that the model is sent, with a note that their files were discarded
+
+**Why:** Otherwise the model would believe its own earlier claims about files that do not exist.
+
+## D39: Without a Gemini key the API starts, and chat answers 503
+
+**Why:** Everything else can be developed and tested without a key.

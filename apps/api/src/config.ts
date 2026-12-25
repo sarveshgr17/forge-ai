@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import type { S3Config } from "./lib/s3.ts";
+import type { AiConfig } from "./modules/ai/model.ts";
 
 function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyObject {
   try {
@@ -41,6 +42,9 @@ const envSchema = z.object({
   JWT_PRIVATE_KEY: z.string().transform(parseEd25519Key),
   JWT_ISSUER: z.string().min(1).default("forge-api"),
   JWT_AUDIENCE: z.string().min(1).default("forge-web"),
+  /** Without one the API still runs, but chat answers 503. */
+  GOOGLE_GENERATIVE_AI_API_KEY: z.string().default(""),
+  AI_MODEL: z.string().min(1).max(100).default("gemini-3.8-flash"),
 });
 
 export interface Config {
@@ -53,6 +57,7 @@ export interface Config {
   webOrigin: string;
   trustProxy: string | false;
   jwt: { privateKey: KeyObject; publicKey: KeyObject; issuer: string; audience: string };
+  ai: AiConfig;
 }
 
 /** Throws an error that names every invalid variable, but never its value. */
@@ -83,5 +88,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       issuer: data.JWT_ISSUER,
       audience: data.JWT_AUDIENCE,
     },
+    ai: { apiKey: data.GOOGLE_GENERATIVE_AI_API_KEY, model: data.AI_MODEL },
   };
 }
