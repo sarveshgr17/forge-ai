@@ -23,12 +23,13 @@ export function registerHealthRoutes(app: FastifyInstance): void {
         return "failed";
       }
     };
-    const [postgres, redis] = await Promise.all([
+    const [postgres, redis, s3] = await Promise.all([
       run("postgres", app.prisma.$queryRaw`SELECT 1`),
       run("redis", app.redis.ping()),
+      run("s3", app.blobs.check()),
     ]);
-    const ready = postgres === "ok" && redis === "ok";
+    const ready = postgres === "ok" && redis === "ok" && s3 === "ok";
     reply.code(ready ? 200 : 503);
-    return { status: ready ? "ok" : "unavailable", checks: { postgres, redis } };
+    return { status: ready ? "ok" : "unavailable", checks: { postgres, redis, s3 } };
   });
 }

@@ -32,7 +32,18 @@ export type FileEntry = z.infer<typeof fileEntrySchema>;
 /** `baseSnapshotId` is the head the edit was made against; a stale one gets a 409. */
 export const saveFileSchema = z.object({
   path: filePathSchema,
-  content: z.string(),
+  // Encoding a lone surrogate as UTF-8 would silently replace it.
+  content: z.string().refine((text) => text.isWellFormed(), "Content must be valid Unicode"),
   baseSnapshotId: z.uuid(),
 });
 export type SaveFileInput = z.infer<typeof saveFileSchema>;
+
+/** Query of a file read. Without `snapshotId` it reads the head. */
+export const readFileSchema = z.object({ path: filePathSchema, snapshotId: z.uuid().optional() });
+export type ReadFileInput = z.infer<typeof readFileSchema>;
+
+export const fileContentSchema = fileEntrySchema.extend({
+  snapshotId: z.uuid(),
+  content: z.string(),
+});
+export type FileContent = z.infer<typeof fileContentSchema>;

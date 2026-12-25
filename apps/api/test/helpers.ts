@@ -1,10 +1,18 @@
 import { generateKeyPairSync, randomInt, randomUUID } from "node:crypto";
-import { authResponseSchema, errorResponseSchema } from "@forge/shared";
+import {
+  authResponseSchema,
+  errorResponseSchema,
+  type Project,
+  type ProjectRole,
+  projectSchema,
+  type SnapshotDetail,
+  snapshotDetailSchema,
+} from "@forge/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { onTestFinished } from "vitest";
 import { buildApp } from "../src/app.ts";
-import { loadConfig } from "../src/config.ts";
-import { testDatabaseUrl, testRedisUrl } from "./services.ts";
+import { type Config, loadConfig } from "../src/config.ts";
+import { testDatabaseUrl, testRedisUrl, testS3Env } from "./services.ts";
 
 export const WEB_ORIGIN = "https://forge.test";
 export const REFRESH_COOKIE = "forge_refresh";
@@ -18,14 +26,19 @@ export const testEnv = {
   WEB_ORIGIN,
   JWT_PRIVATE_KEY: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
   LOG_LEVEL: "silent",
+  ...testS3Env,
 };
 export const testConfig = loadConfig(testEnv);
+
+/** Settings under which every S3 request is refused. */
+export const storageDownConfig = loadConfig({ ...testEnv, S3_ENDPOINT: "http://127.0.0.1:1" });
 
 /** An app that closes with the current test. `extend` can add routes before it starts. */
 export async function startApp(
   extend?: (app: FastifyInstance) => void,
+  config: Config = testConfig,
 ): Promise<FastifyInstance> {
-  const app = await buildApp(testConfig);
+  const app = await buildApp(config);
   onTestFinished(() => app.close());
   extend?.(app);
   await app.ready();
@@ -88,4 +101,54 @@ export async function signup(app: FastifyInstance, email = uniqueEmail()) {
   });
   const { user, accessToken } = authBody(response);
   return { user, accessToken, email, refreshToken: refreshTokenOf(response) };
+}
+
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/** A signed-in user: `await ada.send("GET", "/api/projects")`. */
+export interface Actor {
+  userId: string;
+  email: string;
+  send: (method: Method, url: string, body?: object) => Promise<LightMyRequestResponse>;
+}
+
+export async function createActor(app: FastifyInstance): Promise<Actor> {
+  const { user, accessToken, email } = await signup(app);
+  return {
+    userId: user.id,
+    email,
+    send: (method, url, body) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${accessToken}` },
+        ...(body === undefined ? {} : { payload: body }),
+      }),
+  };
+}
+
+export async function createProject(owner: Actor, name = "Demo"): Promise<Project> {
+  const response = await owner.send("POST", "/api/projects", { name });
+  if (response.statusCode !== 201) throw new Error(`Not created: ${response.body}`);
+  return projectSchema.parse(response.json());
+}
+
+/** Writes the row directly, so that other tests do not depend on the member routes. */
+export async function setRole(
+  app: FastifyInstance,
+  projectId: string,
+  { userId }: Actor,
+  role: ProjectRole,
+): Promise<void> {
+  await app.prisma.projectMember.create({ data: { projectId, userId, role } });
+}
+
+export async function headOf(actor: Actor, projectId: string): Promise<SnapshotDetail> {
+  const response = await actor.send("GET", `/api/projects/${projectId}/files`);
+  return snapshotDetailSchema.parse(response.json());
+}
+
+/** A value no other test stores, so that its blob is new. */
+export function uniqueContent(): string {
+  return `// ${randomUUID()}\n`;
 }

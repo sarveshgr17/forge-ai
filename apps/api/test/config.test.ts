@@ -3,7 +3,16 @@ import { expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { testEnv } from "./helpers.ts";
 
-it.each(["DATABASE_URL", "REDIS_URL", "WEB_ORIGIN", "JWT_PRIVATE_KEY"])(
+it.each([
+  "DATABASE_URL",
+  "REDIS_URL",
+  "WEB_ORIGIN",
+  "JWT_PRIVATE_KEY",
+  "S3_ENDPOINT",
+  "S3_BUCKET",
+  "S3_ACCESS_KEY_ID",
+  "S3_SECRET_ACCESS_KEY",
+])(
   "names %s when it is missing or empty",
   (name) => {
     expect(() => loadConfig({ ...testEnv, [name]: undefined })).toThrow(name);

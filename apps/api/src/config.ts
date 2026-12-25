@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { z } from "zod";
+import type { S3Config } from "./lib/s3.ts";
 
 function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyObject {
   try {
@@ -27,6 +28,11 @@ const envSchema = z.object({
     .default("info"),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
+  S3_ENDPOINT: z.url(),
+  S3_REGION: z.string().min(1).default("us-east-1"),
+  S3_BUCKET: z.string().min(1),
+  S3_ACCESS_KEY_ID: z.string().min(1),
+  S3_SECRET_ACCESS_KEY: z.string().min(1),
   WEB_ORIGIN: z
     .url()
     .refine((value) => URL.parse(value)?.origin === value, "Must be an origin, with no path"),
@@ -43,6 +49,7 @@ export interface Config {
   logLevel: string;
   databaseUrl: string;
   redisUrl: string;
+  s3: S3Config;
   webOrigin: string;
   trustProxy: string | false;
   jwt: { privateKey: KeyObject; publicKey: KeyObject; issuer: string; audience: string };
@@ -61,6 +68,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: data.LOG_LEVEL,
     databaseUrl: data.DATABASE_URL,
     redisUrl: data.REDIS_URL,
+    s3: {
+      endpoint: data.S3_ENDPOINT,
+      region: data.S3_REGION,
+      bucket: data.S3_BUCKET,
+      accessKeyId: data.S3_ACCESS_KEY_ID,
+      secretAccessKey: data.S3_SECRET_ACCESS_KEY,
+    },
     webOrigin: data.WEB_ORIGIN,
     trustProxy: data.TRUST_PROXY === "" ? false : data.TRUST_PROXY,
     jwt: {

@@ -13,6 +13,8 @@
     "db:generate": "prisma generate"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/s3-request-presigner": "^3.1197.0",
     "@fastify/cookie": "^11.1.6",
     "@fastify/rate-limit": "^11.3.1",
     "@forge/shared": "workspace:*",

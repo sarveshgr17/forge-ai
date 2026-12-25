@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   chatRequestSchema,
   createProjectSchema,
+  listSnapshotsSchema,
   loginSchema,
   saveFileSchema,
   signupSchema,
@@ -88,6 +89,10 @@ describe("createProjectSchema", () => {
   ])("name of %i characters: valid=%s", (length, valid) => {
     expect(createProjectSchema.safeParse({ name: chars(length) }).success).toBe(valid);
   });
+
+  it("rejects control characters", () => {
+    expect(createProjectSchema.safeParse({ name: "a\u0000b" }).success).toBe(false);
+  });
 });
 
 describe("saveFileSchema", () => {
@@ -108,4 +113,23 @@ describe("saveFileSchema", () => {
   it("rejects an unsafe path", () => {
     expect(saveFileSchema.safeParse({ ...save, path: "../secret" }).success).toBe(false);
   });
+
+  it("rejects content that is not valid Unicode", () => {
+    expect(saveFileSchema.safeParse({ ...save, content: "\ud800" }).success).toBe(false);
+    expect(saveFileSchema.safeParse({ ...save, content: "👋" }).success).toBe(true);
+  });
+});
+
+describe("listSnapshotsSchema", () => {
+  it("reads numbers from a query string and defaults to 50", () => {
+    expect(listSnapshotsSchema.parse({})).toEqual({ limit: 50 });
+    expect(listSnapshotsSchema.parse({ before: "7", limit: "100" })).toEqual({ before: 7, limit: 100 });
+  });
+
+  it.each([{ limit: "0" }, { limit: "101" }, { before: "0" }, { before: "1.5" }, { before: "x" }])(
+    "rejects %j",
+    (query) => {
+      expect(listSnapshotsSchema.safeParse(query).success).toBe(false);
+    },
+  );
 });

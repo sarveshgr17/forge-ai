@@ -120,6 +120,36 @@ It checks the raw URL and also rejects encoded slashes and double encoding. File
 
 ## D25: API tests use a second database, named like the development one plus `_test`
 
-It is created and migrated automatically and never emptied; tests use unique data instead.
+It is created and migrated automatically and never emptied; tests use unique data instead. Object storage works the same way, with a bucket named like the development one plus `-test`.
 
 **Why:** Development data is safe, and two test runs can overlap.
+
+## D26: A route under `/api/projects` that does not declare a role stops the API from starting
+
+The hook that signs the caller in and checks the role is attached automatically from `config.projectRole`. Non-members get 404 and members with too low a role get 403.
+
+**Why:** A forgotten check fails at startup instead of leaking data. The 404 does not reveal which projects exist.
+
+## D27: Member changes check the caller's role twice: at the route, and again under the project lock
+
+**Why:** An owner demoted while their request is in flight could otherwise still remove others. File edits and restores are checked only at the route, because landing a few milliseconds after a demotion does no lasting harm.
+
+## D28: Blobs are uploaded before the transaction, with `If-None-Match: *`
+
+**Why:** A slow upload never holds the project lock, and a snapshot never points at a blob that is missing. The cost is an unreferenced blob when the commit then fails, which PLAN already accepts. Storage does the deduplication, so there is no race between checking and writing.
+
+## D29: An unknown or foreign `baseSnapshotId` returns 409, but an unknown or foreign snapshot in the URL returns 404
+
+**Why:** A base is only ever compared with the head, so any other value means the same thing to the client: reload. The snapshot being read or restored is looked up within its project.
+
+## D30: File content is returned as text inside JSON, never as a raw response
+
+Blobs are also stored as `application/octet-stream`.
+
+**Why:** Project files are untrusted, and an HTML file served from the API or storage origin would run there. The cost is that v1.0 cannot store binary files.
+
+## D31: The starter template pins its dependencies with an npm lockfile, outside the pnpm workspace
+
+It is read once at startup, and is not linted with the rest of the repo.
+
+**Why:** Sandboxes install with npm (D8), and the template must stand alone. Existing projects keep the template they started with.

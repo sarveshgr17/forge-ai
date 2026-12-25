@@ -4,7 +4,14 @@ import { emailSchema } from "./auth.ts";
 export const projectRoleSchema = z.enum(["OWNER", "EDITOR", "VIEWER"]);
 export type ProjectRole = z.infer<typeof projectRoleSchema>;
 
-export const createProjectSchema = z.object({ name: z.string().trim().min(1).max(100) });
+export const createProjectSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .refine((name) => !/\p{Cc}/u.test(name), "Name must not contain control characters"),
+});
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 
 export const renameProjectSchema = createProjectSchema;
