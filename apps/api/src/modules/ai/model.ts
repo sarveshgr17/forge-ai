@@ -8,8 +8,11 @@ export interface AiConfig {
   /** Empty when there is none. */
   apiKey: string;
   model: string;
+  /** Empty for Google itself. */
+  baseUrl: string;
 }
 
-export function createChatModel({ apiKey, model }: AiConfig): ChatModel | undefined {
-  return apiKey === "" ? undefined : createGoogleGenerativeAI({ apiKey })(model);
+export function createChatModel({ apiKey, model, baseUrl }: AiConfig): ChatModel | undefined {
+  if (apiKey === "") return undefined;
+  return createGoogleGenerativeAI({ apiKey, ...(baseUrl !== "" && { baseURL: baseUrl }) })(model);
 }

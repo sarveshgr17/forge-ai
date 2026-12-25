@@ -1,0 +1,11 @@
+{
+  "name": "@forge/migrate",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Only says what the image forge-migrate installs. See apps/api/Dockerfile.",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "prisma": "7.10.1"
+  }
+}

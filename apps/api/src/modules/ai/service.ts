@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { aiToolNameSchema, type ChatEvent, DomainError, type Snapshot } from "@forge/shared";
+import { inSpan, type Span } from "@forge/telemetry";
 import { isStepCount, type ModelMessage, streamText } from "ai";
 import type { FastifyBaseLogger } from "fastify";
 import type { Redis } from "ioredis";
@@ -9,7 +10,8 @@ import type { Prisma } from "../../generated/prisma/client.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
 import type { BlobStore } from "../../lib/s3.ts";
 import { type EventWriter, openEventStream } from "../../lib/sse.ts";
-import { extendReservation, quotaExceeded, reserveTokens, settleTokens } from "../billing/quota.ts";
+import type { Metrics } from "../../telemetry.ts";
+import { extendReservation, quotaExceeded, reserveTokens, settleTokens, type TokenUsage } from "../billing/quota.ts";
 import { lockProject } from "../projects/lock.ts";
 import { commitSnapshot } from "../snapshots/commit.ts";
 import { getHead } from "../snapshots/service.ts";
@@ -22,6 +24,8 @@ import { buildInstructions } from "./prompt.ts";
 import { createTools } from "./tools.ts";
 
 const MAX_STEPS = 10;
+/** What counts as the model's first token. */
+const FIRST_PARTS = new Set(["text-delta", "reasoning-delta", "tool-input-start", "tool-input-delta", "tool-call"]);
 /** Shorter than a reservation lives. */
 const TURN_TIMEOUT_MS = 10 * 60_000;
 
@@ -29,6 +33,7 @@ interface Stores {
   prisma: PrismaClient;
   redis: Redis;
   blobs: BlobStore;
+  metrics: Metrics;
 }
 
 interface TurnRequest {
@@ -43,6 +48,7 @@ interface TurnRequest {
 
 interface Turn extends TurnRequest {
   turnId: string;
+  startedAt: number;
   baseSnapshotId: string;
   instructions: string;
   messages: ModelMessage[];
@@ -82,7 +88,7 @@ export interface ChatService {
   close: () => Promise<void>;
 }
 
-export function createChatService({ prisma, redis, blobs }: Stores): ChatService {
+export function createChatService({ prisma, redis, blobs, metrics }: Stores): ChatService {
   const active = new Map<AbortController, Promise<void>>();
   let isClosing = false;
   const stop = (controller: AbortController) => {
@@ -90,7 +96,11 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
   };
 
   /** Everything that can refuse a turn, while the answer can still be a plain HTTP error. */
-  async function prepare(request: TurnRequest, lock: GenerationLock): Promise<Turn> {
+  async function prepare(
+    request: TurnRequest,
+    lock: GenerationLock,
+    startedAt: number,
+  ): Promise<Turn> {
     const { projectId, userId, message, model, controller } = request;
     // Waits for an edit that was being committed when the lock was taken. Later ones see the
     // lock and are refused, so the head read next stays the head until this turn is over.
@@ -108,6 +118,7 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
     return {
       ...request,
       turnId,
+      startedAt,
       baseSnapshotId: head.id,
       instructions,
       messages,
@@ -121,10 +132,11 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
   }
 
   /** Runs the model to the end of the turn. Throws if it does not get there. */
-  async function generate(turn: Turn): Promise<void> {
+  async function generate(turn: Turn, span: Span): Promise<void> {
     const { meter, events, userId, turnId, log } = turn;
     const { signal } = turn.controller;
     const quota = { isExhausted: false };
+    let hasStarted = false;
     const result = streamText({
       model: turn.model,
       instructions: turn.instructions,
@@ -148,7 +160,13 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
         meter.startStep();
         return {};
       },
-      onChunk: ({ chunk }) => { meter.onPart(chunk); },
+      onChunk: ({ chunk }) => {
+        meter.onPart(chunk);
+        if (hasStarted || !FIRST_PARTS.has(chunk.type)) return;
+        hasStarted = true;
+        metrics.firstToken(turn.model.modelId, (performance.now() - turn.startedAt) / 1000);
+        span.addEvent("first token");
+      },
       onStepEnd: (step) => { meter.endStep(step); },
       onError: () => undefined, // handled below
     });
@@ -278,7 +296,21 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
     }
   }
 
-  async function run(turn: Turn): Promise<void> {
+  function record(
+    { model: { modelId } }: Turn,
+    span: Span,
+    outcome: "completed" | "aborted" | "failed",
+    usage: TokenUsage,
+  ): void {
+    metrics.turn(modelId, outcome, usage);
+    span.setAttributes({
+      "forge.outcome": outcome,
+      "gen_ai.usage.input_tokens": usage.promptTokens,
+      "gen_ai.usage.output_tokens": usage.completionTokens + usage.thinkingTokens,
+    });
+  }
+
+  async function run(turn: Turn, span: Span): Promise<void> {
     const { controller, events, lock, log, turnId } = turn;
     const { signal } = controller;
     let last: ChatEvent | undefined;
@@ -288,7 +320,7 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
         controller.abort(providerFailed("The AI took too long. Try a smaller request."));
       }, TURN_TIMEOUT_MS);
       try {
-        await generate(turn);
+        await generate(turn, span);
       } catch (error) {
         if (!signal.aborted) throw error;
         wasCut = true;
@@ -297,6 +329,7 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
         clearTimeout(timer);
       }
       const snapshot = await complete(turn);
+      record(turn, span, "completed", turn.meter.total(false));
       if (snapshot) {
         const { id: snapshotId, version } = snapshot;
         last = { event: "snapshot", data: { snapshotId, version } };
@@ -309,9 +342,12 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
           error instanceof DomainError ? error : new DomainError("INTERNAL", "Something went wrong");
         last = { event: "error", data: { code, message } };
       }
-      await giveUp(turn, isAbort ? "ABORTED" : "FAILED", wasCut).catch((cause: unknown) => {
-        log.error({ err: cause, turnId }, "Could not settle an AI turn; the sweep will");
-      });
+      await giveUp(turn, isAbort ? "ABORTED" : "FAILED", wasCut).then(
+        () => { record(turn, span, isAbort ? "aborted" : "failed", turn.meter.total(wasCut)); },
+        (cause: unknown) => {
+          log.error({ err: cause, turnId }, "Could not settle an AI turn; the sweep will");
+        },
+      );
     }
     // First, so that a client that reacts to the last event finds the project free.
     await lock.release();
@@ -321,19 +357,22 @@ export function createChatService({ prisma, redis, blobs }: Stores): ChatService
 
   return {
     async start(request) {
+      const startedAt = performance.now();
       const { controller, projectId } = request;
       const lock = await acquireGenerationLock(redis, projectId, () => {
         controller.abort(new DomainError("INTERNAL", "The project's lock was lost. Try again."));
       });
       let turn: Turn;
       try {
-        turn = await prepare(request, lock);
+        turn = await prepare(request, lock, startedAt);
       } catch (error) {
         await lock.release();
         throw error;
       }
       if (isClosing) stop(controller);
-      active.set(controller, run(turn).finally(() => active.delete(controller)));
+      const attributes = { "gen_ai.request.model": turn.model.modelId };
+      const running = inSpan("ai turn", { attributes }, (span) => run(turn, span));
+      active.set(controller, running.finally(() => active.delete(controller)));
       return turn.events.stream;
     },
 

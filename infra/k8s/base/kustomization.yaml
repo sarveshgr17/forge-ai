@@ -7,6 +7,9 @@
 #                          GOOGLE_GENERATIVE_AI_API_KEY, and Stripe's keys or STRIPE_DISABLED=true
 #   runner-secrets         INTERNAL_API_TOKEN, REDIS_URL
 #   preview-proxy-secrets  PREVIEW_API_TOKEN, PREVIEW_SECRET, REDIS_URL
+# For metrics, add the same METRICS_TOKEN to all three, and a NetworkPolicy that lets your
+# Prometheus reach api:3001, runner:9464 and preview-proxy:9464. For traces, add
+# OTEL_EXPORTER_OTLP_ENDPOINT to the config maps.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -30,6 +33,8 @@ configMapGenerator:
     literals:
       - HOST=0.0.0.0
       - INTERNAL_HOST=0.0.0.0
+      - TRUST_PROXY=uniquelocal
+      - DATABASE_POOL_SIZE=30
       - SANDBOX_PROVIDER=K8S
   - name: runner-config
     namespace: forge

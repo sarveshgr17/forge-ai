@@ -14,6 +14,8 @@ export default defineConfig(
     ],
   },
   js.configs.recommended,
+  { files: ["k6/**/*.js"], languageOptions: { globals: { __ENV: "readonly" } } },
+  { files: [".pnpmfile.cjs"], languageOptions: { sourceType: "commonjs" } },
   {
     files: ["**/*.ts", "**/*.tsx"],
     extends: [tseslint.configs.strictTypeChecked],

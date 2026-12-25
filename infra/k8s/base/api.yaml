@@ -24,8 +24,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: migrate
-          image: forge-api
-          command: [./node_modules/.bin/prisma, migrate, deploy]
+          image: forge-migrate
           env:
             - name: DATABASE_URL
               valueFrom:

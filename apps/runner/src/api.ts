@@ -11,6 +11,7 @@ import {
   type SandboxFiles,
   sandboxFilesSchema,
 } from "@forge/shared";
+import { carrierOf } from "@forge/telemetry";
 import { type FileChanges, SandboxError } from "./providers/types.ts";
 
 /** Changes that bring a sandbox to a snapshot, with their contents. */
@@ -68,6 +69,7 @@ export function createInternalApi({
       method,
       headers: {
         authorization: `Bearer ${token}`,
+        ...carrierOf(),
         ...(body && { "content-type": "application/json" }),
       },
       ...(body && { body: JSON.stringify(body) }),

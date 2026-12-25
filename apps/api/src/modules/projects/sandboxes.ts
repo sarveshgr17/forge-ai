@@ -14,6 +14,7 @@ import type { Jobs } from "../../lib/jobs.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
 import type { BlobStore } from "../../lib/s3.ts";
 import type { Signals } from "../../lib/signals.ts";
+import type { Metrics } from "../../telemetry.ts";
 import { lockUser, QUEUEING } from "../billing/quota.ts";
 import { getHead, getSnapshot } from "../snapshots/service.ts";
 import { lockProject } from "./lock.ts";
@@ -62,8 +63,16 @@ export function createSandboxes(
     blobs,
     jobs,
     signals,
+    metrics,
     log,
-  }: { prisma: PrismaClient; blobs: BlobStore; jobs: Jobs; signals: Signals; log: FastifyBaseLogger },
+  }: {
+    prisma: PrismaClient;
+    blobs: BlobStore;
+    jobs: Jobs;
+    signals: Signals;
+    metrics: Metrics;
+    log: FastifyBaseLogger;
+  },
   { provider, maxPerUser, idleTtlMs, maxLifetimeMs }: SandboxSettings,
 ): Sandboxes {
   const endOf = (createdAt: Date) => new Date(createdAt.getTime() + maxLifetimeMs);
@@ -181,6 +190,10 @@ export function createSandboxes(
       if (!updated) {
         const session = await prisma.sandboxSession.findUnique({ where: { id: sessionId } });
         return { accepted: false, status: session?.status ?? "STOPPED" };
+      }
+      if (input.status === "READY" || input.status === "FAILED") {
+        const outcome = input.status === "FAILED" ? input.errorCode : "ready";
+        metrics.deploy(outcome, (Date.now() - updated.createdAt.getTime()) / 1000);
       }
       await signals.send(sessionId);
       // Edits made during the deploy. Nothing happens if there were none.

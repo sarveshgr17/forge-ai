@@ -129,6 +129,16 @@ describe.each(OVERLAYS)("infra/k8s/overlays/%s", (overlay) => {
     for (const { spec } of all("Service", CONTROL)) expect(spec?.type ?? "ClusterIP").toBe("ClusterIP");
   });
 
+  it("lets only Nginx reach the public API, which believes it about the user's address", () => {
+    const rules = all("NetworkPolicy", CONTROL)
+      .filter(({ spec }) => spec?.podSelector?.matchLabels?.["app.kubernetes.io/name"] === "api")
+      .flatMap(({ spec }) => spec?.ingress ?? []);
+    expect(rules.filter(({ ports }) => !ports || ports.some(({ port }) => port === 3000))).toEqual([{
+      from: [{ podSelector: { matchLabels: { "app.kubernetes.io/name": "web" } } }],
+      ports: [{ protocol: "TCP", port: 3000 }],
+    }]);
+  });
+
   it("lets the runner manage pods in the sandbox namespace, and nothing else anywhere", () => {
     expect(manifests.filter(({ kind }) => /^ClusterRole/.test(kind))).toEqual([]);
     expect(all("Role", CONTROL)).toEqual([]);

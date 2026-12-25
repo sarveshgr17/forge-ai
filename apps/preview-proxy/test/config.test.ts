@@ -21,3 +21,8 @@ it("does not print a secret when something is wrong", () => {
 it("refuses a preview URL with a path", () => {
   expect(() => loadConfig({ ...env, PREVIEW_URL: "https://preview.test/x" })).toThrow("PREVIEW_URL");
 });
+
+it("runs without telemetry, and refuses a short metrics token", () => {
+  expect(loadConfig(env).telemetry).toMatchObject({ metricsToken: "", otlpEndpoint: "" });
+  expect(() => loadConfig({ ...env, METRICS_TOKEN: "too-short" })).toThrow("METRICS_TOKEN");
+});

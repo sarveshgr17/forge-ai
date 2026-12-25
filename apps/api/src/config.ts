@@ -26,6 +26,8 @@ function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyOb
 
 const STRIPE_KEYS = ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRO_PRICE_ID"] as const;
 
+const DRAIN_TIMEOUT_MS = 10_000;
+
 const isOrigin = (value: string) => URL.parse(value)?.origin === value;
 
 const envSchema = z.object({
@@ -35,6 +37,8 @@ const envSchema = z.object({
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
   DATABASE_URL: z.string().min(1),
+  /** Connections of each API instance. Requests queue for them under load. */
+  DATABASE_POOL_SIZE: z.coerce.number().int().positive().default(10),
   REDIS_URL: z.string().min(1),
   S3_ENDPOINT: z.url(),
   S3_REGION: z.string().min(1).default("us-east-1"),
@@ -51,11 +55,19 @@ const envSchema = z.object({
   JWT_AUDIENCE: z.string().min(1).default("forge-web"),
   /** Without one the API still runs, but chat answers 503. */
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().default(""),
+  /** Only for a stand-in, such as scripts/fake-gemini.ts. Empty means Google. */
+  GOOGLE_GENERATIVE_AI_BASE_URL: z.union([z.literal(""), z.url()]).default(""),
   AI_MODEL: z.string().min(1).max(100).default("gemini-3.8-flash"),
   /** A second listener, for apps/runner and apps/preview-proxy. Never publish its port. */
   INTERNAL_HOST: z.string().min(1).default("127.0.0.1"),
   INTERNAL_PORT: z.coerce.number().int().min(0).max(65_535).default(3001),
   INTERNAL_API_TOKEN: z.string().min(32),
+  /** What Prometheus sends to the internal listener. Without one there is no /metrics. */
+  METRICS_TOKEN: z.union([z.literal(""), z.string().min(32)]).default(""),
+  /** Where traces go, such as http://otel-collector:4318. Without one there are none. */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.union([z.literal(""), z.url()]).default(""),
+  /** The share of requests that are traced. */
+  TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(1),
   /** The preview proxy's own token. It can only report activity. */
   PREVIEW_API_TOKEN: z.string().min(32),
   /** Signs preview tickets. Must be the same for the API and the preview proxy. */
@@ -84,6 +96,9 @@ const envSchema = z.object({
   if (env.PREVIEW_API_TOKEN === env.INTERNAL_API_TOKEN) {
     refuse("PREVIEW_API_TOKEN", "Must differ from the runner's token");
   }
+  if ([env.INTERNAL_API_TOKEN, env.PREVIEW_API_TOKEN].includes(env.METRICS_TOKEN)) {
+    refuse("METRICS_TOKEN", "Must differ from the other tokens");
+  }
   if (env.STRIPE_DISABLED === "true") return;
   for (const name of STRIPE_KEYS) {
     if (env[name] === "") refuse(name, "Needed, unless STRIPE_DISABLED=true");
@@ -95,6 +110,7 @@ export interface Config {
   port: number;
   logLevel: string;
   databaseUrl: string;
+  databasePoolSize: number;
   redisUrl: string;
   s3: S3Config;
   webOrigin: string;
@@ -102,6 +118,9 @@ export interface Config {
   jwt: { privateKey: KeyObject; publicKey: KeyObject; issuer: string; audience: string };
   ai: AiConfig;
   internal: { host: string; port: number; token: string; previewToken: string };
+  telemetry: { metricsToken: string; otlpEndpoint: string; sampleRatio: number };
+  /** How long requests in progress may take when the server closes. */
+  drainTimeoutMs: number;
   preview: PreviewConfig;
   /** Null when payments are switched off. */
   stripe: StripeConfig | null;
@@ -121,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: data.PORT,
     logLevel: data.LOG_LEVEL,
     databaseUrl: data.DATABASE_URL,
+    databasePoolSize: data.DATABASE_POOL_SIZE,
     redisUrl: data.REDIS_URL,
     s3: {
       endpoint: data.S3_ENDPOINT,
@@ -137,13 +157,23 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       issuer: data.JWT_ISSUER,
       audience: data.JWT_AUDIENCE,
     },
-    ai: { apiKey: data.GOOGLE_GENERATIVE_AI_API_KEY, model: data.AI_MODEL },
+    ai: {
+      apiKey: data.GOOGLE_GENERATIVE_AI_API_KEY,
+      model: data.AI_MODEL,
+      baseUrl: data.GOOGLE_GENERATIVE_AI_BASE_URL,
+    },
     internal: {
       host: data.INTERNAL_HOST,
       port: data.INTERNAL_PORT,
       token: data.INTERNAL_API_TOKEN,
       previewToken: data.PREVIEW_API_TOKEN,
     },
+    telemetry: {
+      metricsToken: data.METRICS_TOKEN,
+      otlpEndpoint: data.OTEL_EXPORTER_OTLP_ENDPOINT,
+      sampleRatio: data.TRACE_SAMPLE_RATIO,
+    },
+    drainTimeoutMs: DRAIN_TIMEOUT_MS,
     preview: { url: data.PREVIEW_URL, secret: data.PREVIEW_SECRET },
     stripe:
       data.STRIPE_DISABLED === "true"

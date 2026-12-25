@@ -1,0 +1,41 @@
+# The load test's API: it talks to a stand-in for Google, so that the test costs nothing.
+#   docker compose -f docker-compose.yml -f k6/compose.yml --profile obs up -d --build --wait
+#   docker compose -f docker-compose.yml -f k6/compose.yml run --rm k6
+# Afterwards, `docker compose up -d` brings back the usual API.
+services:
+  fake-gemini:
+    image: node:24-trixie-slim
+    init: true
+    user: "1000:1000"
+    command: [node, /scripts/fake-gemini.ts]
+    environment: { PORT: "8080", FIRST_TOKEN_MS: "150" }
+    volumes:
+      - ./scripts/fake-gemini.ts:/scripts/fake-gemini.ts:ro
+    read_only: true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    depends_on:
+      fake-gemini: { condition: service_healthy }
+    environment:
+      GOOGLE_GENERATIVE_AI_API_KEY: fake
+      GOOGLE_GENERATIVE_AI_BASE_URL: http://fake-gemini:8080
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [k6]
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_healthy }
+    command: [run, /k6/load.js]
+    environment:
+      BASE_URL: http://web:8080
+      # Without this the test refuses to start, because chats could cost real money.
+      FAKE_MODEL: "true"
+    volumes:
+      - ./k6:/k6:ro

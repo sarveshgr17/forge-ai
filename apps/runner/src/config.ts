@@ -3,6 +3,12 @@ import { z } from "zod";
 /** There is nothing here for the database or object storage, and there must not be. */
 const envSchema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  /** What Prometheus sends. Without one, nothing listens for it. */
+  METRICS_TOKEN: z.union([z.literal(""), z.string().min(32)]).default(""),
+  /** The runner's only port. Never publish it. */
+  METRICS_PORT: z.coerce.number().int().min(0).max(65_535).default(9464),
+  /** Where traces go. Without one there are none. */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.union([z.literal(""), z.url()]).default(""),
   INTERNAL_API_URL: z.url(),
   INTERNAL_API_TOKEN: z.string().min(32),
   REDIS_URL: z.string().min(1),
@@ -35,6 +41,7 @@ export interface Config {
   queuePrefix: string;
   provider: ProviderConfig;
   concurrency: number;
+  telemetry: { metricsToken: string; metricsPort: number; otlpEndpoint: string };
 }
 
 /** Throws an error that names every invalid variable, but never its value. */
@@ -54,5 +61,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
         ? { kind: "K8S", namespace: data.K8S_SANDBOX_NAMESPACE, image: data.K8S_SANDBOX_IMAGE }
         : { kind: "DOCKER", apiUrl: new URL(data.DOCKER_API_URL) },
     concurrency: data.RUNNER_CONCURRENCY,
+    telemetry: {
+      metricsToken: data.METRICS_TOKEN,
+      metricsPort: data.METRICS_PORT,
+      otlpEndpoint: data.OTEL_EXPORTER_OTLP_ENDPOINT,
+    },
   };
 }

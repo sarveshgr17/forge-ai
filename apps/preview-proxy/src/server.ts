@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server, STATUS_CODES } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse, STATUS_CODES } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   PREVIEW_OPEN_PATH,
@@ -7,13 +7,16 @@ import {
   previewOrigin,
   previewSlugSchema,
 } from "@forge/shared";
+import { openSpan, SpanKind } from "@forge/telemetry";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
+import type { Registry } from "prom-client";
 import { createActivityReporter } from "./activity.ts";
 import type { Config } from "./config.ts";
 import { createCookies } from "./cookie.ts";
 import { createForwarder } from "./proxy.ts";
 import { findRoute } from "./routes.ts";
+import { createMetrics } from "./telemetry.ts";
 import { createTicketRedeemer } from "./ticket.ts";
 
 /** How long requests in progress may take when we shut down. */
@@ -51,6 +54,7 @@ function isUnsafePath(url: string): boolean {
 
 export interface ProxyServer {
   server: Server;
+  metrics: Registry;
   /** Ends open WebSockets, and waits a little for requests. */
   close: () => Promise<void>;
 }
@@ -71,6 +75,8 @@ export function createProxyServer({
   const redeem = createTicketRedeemer({ redis, secret });
   const forward = createForwarder(cookies);
   const reportActivity = createActivityReporter({ api, log, intervalMs: activityIntervalMs });
+  const webSockets = new Set<Duplex>();
+  const metrics = createMetrics(() => webSockets.size);
   const suffix = `.${new URL(baseUrl).hostname}`;
 
   /** The port is ignored, because the one we listen on need not be the one that browsers see. */
@@ -111,6 +117,24 @@ export function createProxyServer({
     else log.debug(details, "Refused");
   }
 
+  /** Times and traces a request. Neither may say whose preview it is, or what it asks for. */
+  function measure(incoming: IncomingMessage, response: ServerResponse) {
+    const start = performance.now();
+    // Not a trace that the browser sent: anybody could send us one.
+    const { span, run } = openSpan("preview proxy", {
+      kind: SpanKind.SERVER,
+      attributes: { "http.request.method": incoming.method ?? "" },
+      parent: {},
+    });
+    let kind: "app" | "proxy" = "proxy";
+    response.once("close", () => {
+      const status = response.headersSent ? String(response.statusCode) : "aborted";
+      metrics.request(kind, status, (performance.now() - start) / 1000);
+      span.updateName(`preview ${kind}`).setAttribute("http.response.status_code", status).end();
+    });
+    return { run, passOn: () => { kind = "app"; } };
+  }
+
   const server = createServer((incoming, response) => {
     const refuse = (error: unknown) => {
       const refusal = toRefusal(error);
@@ -129,7 +153,7 @@ export function createProxyServer({
         .end(refusal.message);
     };
 
-    const handle = async () => {
+    const handle = async (passOn?: () => void) => {
       const { url = "", method } = incoming;
       if (isUnsafePath(url)) throw new Refusal(400, "Invalid path.");
       const path = url.split("?", 1)[0] ?? "";
@@ -162,12 +186,16 @@ export function createProxyServer({
 
       await authorize(incoming, preview);
       const onUnreachable = (cause: unknown) => { refuse(unreachable(cause)); };
+      passOn?.();
       forward.http(incoming, response, { target: route.target, origin, onUnreachable });
     };
-    handle().catch(refuse);
+    if (slugOf(incoming) === undefined) {
+      handle().catch(refuse); // a health check, or nothing of ours
+      return;
+    }
+    const { run, passOn } = measure(incoming, response);
+    run(() => { handle(passOn).catch(refuse); });
   });
-
-  const webSockets = new Set<Duplex>();
 
   server.on("upgrade", (incoming, socket, head) => {
     webSockets.add(socket);
@@ -215,6 +243,7 @@ export function createProxyServer({
 
   return {
     server,
+    metrics: metrics.registry,
     async close() {
       const closed = new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
       for (const socket of webSockets) socket.destroy();

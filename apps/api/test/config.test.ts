@@ -56,3 +56,13 @@ it("records Docker as the sandbox provider unless told otherwise", () => {
   expect(loadConfig({ ...testEnv, SANDBOX_PROVIDER: "K8S" }).sandbox.provider).toBe("K8S");
   expect(() => loadConfig({ ...testEnv, SANDBOX_PROVIDER: "podman" })).toThrow("SANDBOX_PROVIDER");
 });
+
+it("runs without telemetry, but refuses a short metrics token or one that opens more", () => {
+  const { telemetry } = loadConfig({ ...testEnv, METRICS_TOKEN: undefined });
+  expect(telemetry).toEqual({ metricsToken: "", otlpEndpoint: "", sampleRatio: 1 });
+  for (const token of ["too-short", testEnv.INTERNAL_API_TOKEN, testEnv.PREVIEW_API_TOKEN]) {
+    const load = () => loadConfig({ ...testEnv, METRICS_TOKEN: token });
+    expect(load).toThrow("METRICS_TOKEN");
+    expect(load).not.toThrow(token);
+  }
+});

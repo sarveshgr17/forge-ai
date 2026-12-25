@@ -1,3 +1,4 @@
+import { carrierOf } from "@forge/telemetry";
 import type { Logger } from "pino";
 
 /** Far shorter than the idle time, and long enough to spare the API. */
@@ -22,7 +23,7 @@ export function createActivityReporter({
   async function report(sessionId: string): Promise<void> {
     const response = await fetch(`${api.url}/internal/sandboxes/${sessionId}/activity`, {
       method: "POST",
-      headers: { authorization: `Bearer ${api.token}` },
+      headers: { authorization: `Bearer ${api.token}`, ...carrierOf() },
       signal: AbortSignal.timeout(TIMEOUT_MS),
       redirect: "error",
     });

@@ -8,15 +8,18 @@ import { fileEntrySchema, filePathSchema } from "./file.ts";
 
 export const QUEUES = { deploy: "deploy", sync: "sync", reap: "reap" } as const;
 
+/** Lets the runner continue the trace of the request that asked for a job. */
+const traceSchema = z.record(z.string(), z.string()).optional();
+
 /** Enough to remove a sandbox after its project, and so its session, is gone. */
 export const sandboxJobSchema = z.object({ sessionId: z.uuid(), slug: previewSlugSchema });
 export type SandboxJob = z.infer<typeof sandboxJobSchema>;
 
 /** `endsBy` is when the sandbox ends however busy it is. */
-export const deployJobSchema = sandboxJobSchema.extend({ endsBy: z.iso.datetime() });
+export const deployJobSchema = sandboxJobSchema.extend({ endsBy: z.iso.datetime(), trace: traceSchema });
 export type DeployJob = z.infer<typeof deployJobSchema>;
 
-export const syncJobSchema = z.object({ sessionId: z.uuid() });
+export const syncJobSchema = z.object({ sessionId: z.uuid(), trace: traceSchema });
 export type SyncJob = z.infer<typeof syncJobSchema>;
 
 // The internal API, which the runner calls.

@@ -1,9 +1,11 @@
 import { type DeployJob, QUEUES, type SandboxJob, type SyncJob } from "@forge/shared";
+import { carrierOf } from "@forge/telemetry";
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 
 /** What the API asks of the runner. */
 export interface Jobs {
+  /** This and `sync` pass the current trace on to the runner. */
   deploy: (jobId: string, data: DeployJob) => Promise<void>;
   /** Removes the sandbox at `at`, unless activity has extended its time by then. */
   reapAt: (at: Date, data: SandboxJob) => Promise<void>;
@@ -37,7 +39,7 @@ export function createJobs(redis: Redis, prefix: string, onError: (error: Error)
   return {
     async deploy(jobId, data) {
       // One attempt: a deploy that failed has cleaned up after itself and ended its session.
-      await deploys.add("deploy", data, { jobId });
+      await deploys.add("deploy", { ...data, trace: carrierOf() }, { jobId });
     },
     async reapAt(at, data) {
       const delay = Math.max(0, at.getTime() - Date.now());
@@ -49,7 +51,7 @@ export function createJobs(redis: Redis, prefix: string, onError: (error: Error)
     async sync(data) {
       // At most one runs and one waits per sandbox, so an older state never lands last.
       const deduplication = { id: data.sessionId, keepLastIfActive: true };
-      await syncs.add("sync", data, { ...retry, attempts: 3, deduplication });
+      await syncs.add("sync", { ...data, trace: carrierOf() }, { ...retry, attempts: 3, deduplication });
     },
     async close() {
       await Promise.all([deploys.close(), syncs.close(), reaps.close()]);

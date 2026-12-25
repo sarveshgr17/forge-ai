@@ -1,0 +1,44 @@
+# There is no Alertmanager here: Prometheus only shows these. The limits are starting points.
+groups:
+  - name: forge
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }} does not answer Prometheus" }
+
+      - alert: ManyServerErrors
+        expr: |
+          sum(rate(forge_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum(rate(forge_http_request_duration_seconds_count[5m])) > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $value | humanizePercentage }} of API requests fail" }
+
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(forge_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "The slowest 5% of API requests take over {{ $value | humanizeDuration }}" }
+
+      - alert: SlowFirstToken
+        expr: histogram_quantile(0.95, sum by (le) (rate(forge_ai_ttft_seconds_bucket[10m]))) > 15
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "The AI takes over {{ $value | humanizeDuration }} to start answering" }
+
+      - alert: ManyFailedTurns
+        expr: |
+          sum(rate(forge_ai_turns_total{outcome="failed"}[10m]))
+            / sum(rate(forge_ai_turns_total[10m])) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $value | humanizePercentage }} of AI turns fail" }
+
+      # Not INSTALL_FAILED and START_FAILED, which are mostly about the user's project.
+      - alert: DeploysFail
+        expr: sum(increase(forge_deploy_duration_seconds_count{outcome="PROVISION_FAILED"}[10m])) > 2
+        labels: { severity: critical }
+        annotations: { summary: "Sandboxes cannot be created" }

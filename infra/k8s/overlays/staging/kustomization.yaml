@@ -7,6 +7,7 @@ resources:
 
 images:
   - { name: forge-api, newName: registry.example.com/forge-api, newTag: staging }
+  - { name: forge-migrate, newName: registry.example.com/forge-migrate, newTag: staging }
   - { name: forge-runner, newName: registry.example.com/forge-runner, newTag: staging }
   - { name: forge-preview-proxy, newName: registry.example.com/forge-preview-proxy, newTag: staging }
   - { name: forge-web, newName: registry.example.com/forge-web, newTag: staging }

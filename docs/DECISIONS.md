@@ -399,3 +399,55 @@ Unpacking, installing, starting and waiting are in `providers/commands.ts`. A pr
 It refuses clusters that are not on this machine, unless `K8S_TEST_CONTEXT` names the current context. A registry in Compose, on port 5001, hands the sandbox image to the cluster. It is not part of `pnpm test`.
 
 **Why:** Tests as administrator, or with policies of their own, would not notice a mistake in the real ones. k3s does not see Docker's images, and importing them needs root.
+
+## D77: `/metrics` needs a token of its own, even on ports that are not published
+
+The API serves it on its internal listener, the runner and the preview proxy on port 9464. Without a `METRICS_TOKEN` it does not exist.
+
+**Why:** Sandboxes share a network with the preview proxy (D56), and so reach every port of it. A port that is merely unpublished would show them our numbers. The runner's token would do, but Prometheus could then read every project.
+
+## D78: Metrics are labelled by route pattern, model and outcome, never by user, project or sandbox
+
+A stream counts with the time until it starts. `forge_sandboxes_active` comes from Postgres, so each API instance reports all of them: take the maximum, not the sum.
+
+**Why:** IDs would make one series each, and end up with whoever sees Grafana. Streams that stay open for minutes would hide how fast everything else is.
+
+## D79: Spans are made by hand, in `packages/telemetry`, and not by OpenTelemetry's automatic instrumentation
+
+Jobs carry the trace in their data. Errors are recorded by type only. The public API and the preview proxy ignore the trace of the caller.
+
+**Why:** Patching modules as they load is fragile with ESM and TypeScript run directly, and makes a span of each query. Messages can quote what a user wrote. The cost is that database calls do not show up on their own. A collector that is down loses spans, nothing else.
+
+## D80: Closing the API also closes connections that Node would wait for
+
+Node closes idle connections once, when closing starts. It then waits for those that have never sent a request, and for those whose last request ended later, for a minute or more. `lib/drain.ts` looks for both four times a second, and ends everything after 10 seconds. The process exits after 25 at the latest.
+
+**Why:** After an aborted request, `fetch` opens a connection and sends nothing on it, and browsers do so in advance. One of those was enough for Docker to kill the API in the middle of its shutdown. A client whose request arrives in that quarter of a second sees a closed connection, as with any restart.
+
+## D81: Migrations have an image of their own, `forge-migrate`, which runs before the API
+
+Completes D49. In Compose it is a one-shot container, which `up --wait` accepts because the API waits for it to complete (compare D17). `packages/migrate` only lists what it installs, and `.pnpmfile.cjs` keeps the CLI from coming into the API's image as an optional peer of `@prisma/client`.
+
+**Why:** Prisma's CLI is larger than the API, and all of the vulnerabilities that Trivy found in the API's image were in its dependencies. `pnpm-workspace.yaml` overrides two of them, `effect` and `mysql2`; remove that once Prisma asks for fixed versions.
+
+## D82: Nginx serves the web app and passes on `/api`; the API believes `X-Forwarded-For` from private addresses
+
+Completes D67. Nginx adds the address that it sees to the header, and the API takes the last one that is not private.
+
+**Why:** Behind a proxy all users would otherwise share one address, and so the 10 sign-ins a minute. This also works with a load balancer in front. It means that nothing else may reach the API: on Kubernetes, a NetworkPolicy now lets in Nginx alone. What remains: clients that have private addresses themselves can choose the address that they are counted under.
+
+## D83: The load test uses a stand-in for Google's API, not a fake model inside ours
+
+`k6/compose.yml` points the API at `scripts/fake-gemini.ts` with `GOOGLE_GENERATIVE_AI_BASE_URL`. The test makes sure of that with a single message before it starts.
+
+**Why:** The images that are tested are those that ship, and there is no switch in them that could turn off the real model by mistake. The cost is that the time to the first token says what we add, not what users wait.
+
+## D84: Each API instance has up to 30 database connections in Compose and on Kubernetes
+
+**Why:** In the load test, requests queued for the driver's default of 10 while the process still had time to spare. Postgres allows 100 in all, so more than three instances need a smaller pool, or a pooler.
+
+## D85: CI runs Trivy from its image, pinned by digest, and fails on HIGH and CRITICAL only if there is a fix
+
+Actions are pinned to commits.
+
+**Why:** Tags can be moved, and those of Trivy's own action once were. Debian lists many vulnerabilities that nobody can fix yet, which would make CI fail for good.

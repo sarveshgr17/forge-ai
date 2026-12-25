@@ -16,7 +16,7 @@ export function registerChatRoutes(app: FastifyInstance, model: ChatModel | unde
 
   app.post(
     "/api/projects/:projectId/chat/stream",
-    { config: { projectRole: "EDITOR", rateLimit: CHAT_RATE_LIMIT } },
+    { config: { projectRole: "EDITOR", rateLimit: CHAT_RATE_LIMIT, isStream: true } },
     async (request, reply) => {
       const { message } = chatRequestSchema.parse(request.body);
       if (!model) throw new DomainError("SERVICE_UNAVAILABLE", "AI chat is not set up on this server");

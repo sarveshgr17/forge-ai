@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { Redis } from "ioredis";
 import type Stripe from "stripe";
 import type { Config } from "./config.ts";
+import { registerDrain } from "./lib/drain.ts";
 import { createJobs, type Jobs } from "./lib/jobs.ts";
 import { createPrisma, type PrismaClient } from "./lib/prisma.ts";
 import { createRedis } from "./lib/redis.ts";
@@ -23,10 +24,13 @@ import { createSandboxes, type Sandboxes } from "./modules/projects/sandboxes.ts
 import { registerSnapshotRoutes } from "./modules/snapshots/routes.ts";
 import { registerAuth } from "./plugins/auth.ts";
 import { handleError, registerErrors } from "./plugins/errors.ts";
+import { registerRequestMetrics } from "./plugins/metrics.ts";
 import { registerOriginCheck } from "./plugins/origin-check.ts";
 import { registerPathGuard } from "./plugins/path-guard.ts";
 import { registerProjectAccess } from "./plugins/project-access.ts";
 import { registerRateLimit } from "./plugins/rate-limit.ts";
+import { registerTracing } from "./plugins/tracing.ts";
+import { createMetrics, type Metrics } from "./telemetry.ts";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -35,6 +39,7 @@ declare module "fastify" {
     blobs: BlobStore;
     jobs: Jobs;
     signals: Signals;
+    metrics: Metrics;
     sandboxes: Sandboxes;
   }
 }
@@ -59,14 +64,17 @@ export async function buildApp(
     },
   });
 
+  registerDrain(app, config.drainTimeoutMs);
+
   const onError = (error: Error) => { app.log.error({ err: error }, "Redis connection error"); };
   const redis = createRedis(config.redisUrl);
   redis.on("error", onError);
-  app.decorate("prisma", createPrisma(config.databaseUrl));
+  app.decorate("prisma", createPrisma(config.databaseUrl, config.databasePoolSize));
   app.decorate("redis", redis);
   app.decorate("blobs", createBlobStore(config.s3));
   app.decorate("jobs", createJobs(redis, config.queuePrefix, onError));
   app.decorate("signals", createSignals(redis, onError));
+  app.decorate("metrics", createMetrics(app.prisma));
   app.decorate("sandboxes", createSandboxes(app, config.sandbox));
   app.addHook("onClose", async () => {
     await app.jobs.close();
@@ -78,6 +86,8 @@ export async function buildApp(
 
   registerErrors(app);
   registerPathGuard(app); // first hook: runs before everything below
+  registerTracing(app, { trustCaller: false });
+  registerRequestMetrics(app, app.metrics);
   registerOriginCheck(app, config.webOrigin);
   await app.register(cookie);
   await registerRateLimit(app);

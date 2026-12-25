@@ -1,10 +1,12 @@
 import { deployJobSchema, QUEUES, sandboxJobSchema, syncJobSchema } from "@forge/shared";
+import { inSpan, SpanKind } from "@forge/telemetry";
 import { DelayedError, type Job, Queue, Worker } from "bullmq";
 import type { Redis } from "ioredis";
 import { createDeployer, type Deps } from "./deploy.ts";
 import { createReaper } from "./reaper.ts";
 import { createReconciler } from "./reconcile.ts";
 import { createSyncer } from "./sync.ts";
+import { createMetrics, measureProvider, type Metrics } from "./telemetry.ts";
 
 const RECONCILE = "reconcile";
 const RECONCILE_EVERY_MS = 60_000;
@@ -15,16 +17,26 @@ export interface RunnerOptions extends Deps {
   queuePrefix: string;
   /** How many deploys run at once. */
   concurrency: number;
+  metrics?: Metrics;
 }
+
+/** Continues the trace of the request that asked for a job. Reaping has none: nobody waits. */
+const traced = (
+  name: string,
+  { trace }: { trace?: Record<string, string> | undefined },
+  run: () => Promise<void>,
+) => (trace ? inSpan(name, { kind: SpanKind.CONSUMER, parent: trace }, run) : run());
 
 /** Starts working on jobs. `close` waits for the jobs in progress. */
 export async function startRunner({
   redis,
   queuePrefix: prefix,
   concurrency,
-  ...deps
+  metrics = createMetrics(),
+  ...others
 }: RunnerOptions): Promise<{ close: () => Promise<void> }> {
-  const { log } = deps;
+  const { log } = others;
+  const deps = { ...others, provider: measureProvider(others.provider, metrics) };
   const deploy = createDeployer(deps);
   const sync = createSyncer(deps);
   const reap = createReaper(deps);
@@ -36,7 +48,9 @@ export async function startRunner({
   const work = (name: string, atOnce: number, run: (job: Job, token?: string) => Promise<void>) => {
     const worker = new Worker(name, run, { connection: redis, prefix, concurrency: atOnce });
     worker.on("error", (error) => { log.error({ err: error, queue: name }, "Worker error"); });
+    worker.on("completed", () => { metrics.job(name, "completed"); });
     worker.on("failed", (job, error) => {
+      metrics.job(name, "failed");
       const data = job?.data as unknown;
       log.error({ err: error, queue: name, jobId: job?.id, data }, "A job failed");
     });
@@ -44,8 +58,14 @@ export async function startRunner({
   };
 
   const workers = [
-    work(QUEUES.deploy, concurrency, (job) => deploy(deployJobSchema.parse(job.data))),
-    work(QUEUES.sync, 5, (job) => sync(syncJobSchema.parse(job.data))),
+    work(QUEUES.deploy, concurrency, (job) => {
+      const data = deployJobSchema.parse(job.data);
+      return traced("deploy job", data, () => deploy(data));
+    }),
+    work(QUEUES.sync, 5, (job) => {
+      const data = syncJobSchema.parse(job.data);
+      return traced("sync job", data, () => sync(data));
+    }),
     work(QUEUES.reap, 5, async (job, token) => {
       if (job.name === RECONCILE) {
         await reconcile();

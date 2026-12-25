@@ -120,7 +120,7 @@ export function registerDeployRoutes(app: FastifyInstance): void {
 
   app.get<{ Params: { jobId: string } }>(
     `${DEPLOY}/:jobId/stream`,
-    { config: { projectRole: "VIEWER" }, exposeHeadRoute: false },
+    { config: { projectRole: "VIEWER", isStream: true }, exposeHeadRoute: false },
     async (request, reply) => {
       const { projectId } = request;
       const session = await prisma.sandboxSession.findFirst({

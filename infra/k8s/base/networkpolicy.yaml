@@ -75,7 +75,12 @@ spec:
       app.kubernetes.io/name: api
   policyTypes: [Ingress]
   ingress:
-    - ports:
+    # Only through Nginx, because the API believes what it says about who the user is.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      ports:
         - { protocol: TCP, port: 3000 }
     # The internal API.
     - from:
@@ -114,4 +119,4 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - ports:
-        - { protocol: TCP, port: 5173 }
+        - { protocol: TCP, port: 8080 }

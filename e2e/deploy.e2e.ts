@@ -106,15 +106,17 @@ it("the runner has no credentials for the database or storage, and no Docker soc
   const runner = await find("runner");
   expect(runner.Config.Env.join("\n")).not.toMatch(/DATABASE|POSTGRES|S3_|JWT|GOOGLE/);
   expect(runner.Mounts).toEqual([]);
-  expect(runner.Config.User).toBe("node");
+  expect(runner.Config.User).toBe("1000:1000"); // a number, which Kubernetes needs
   const shared = (name: Awaited<ReturnType<typeof find>>) =>
     Object.keys(name.NetworkSettings.Networks).filter(
       (network) => network in runner.NetworkSettings.Networks,
     );
   expect(shared(await find("postgres"))).toEqual([]);
 
-  // Neither the internal API nor the Docker API is reachable from outside.
-  for (const [service, port] of [["api", "3001/tcp"], ["docker-socket-proxy", "2375/tcp"]] as const) {
+  // The internal API, the metrics and the Docker API are not reachable from outside.
+  for (const [service, port] of [
+    ["api", "3001/tcp"], ["runner", "9464/tcp"], ["preview-proxy", "9464/tcp"], ["docker-socket-proxy", "2375/tcp"],
+  ] as const) {
     const { NetworkSettings } = await find(service);
     expect(NetworkSettings.Ports[port] ?? null).toBeNull();
   }

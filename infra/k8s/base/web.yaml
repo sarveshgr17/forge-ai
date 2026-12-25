@@ -1,4 +1,4 @@
-# Vite's preview server, as in docker-compose.yml, until M9 brings Nginx.
+# Nginx with the web app, which also passes /api on.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,14 +27,15 @@ spec:
         - name: web
           image: forge-web
           env:
-            - { name: API_URL, value: "http://api:3000" }
+            # In full, because Nginx asks the resolver itself, which knows no short names.
+            - { name: API_UPSTREAM, value: "api.forge.svc.cluster.local:3000" }
           ports:
-            - { name: http, containerPort: 5173 }
+            - { name: http, containerPort: 8080 }
           readinessProbe:
             httpGet: { path: /, port: http }
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { memory: 512Mi }
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -56,4 +57,4 @@ spec:
   selector:
     app.kubernetes.io/name: web
   ports:
-    - { name: http, port: 5173 }
+    - { name: http, port: 8080 }

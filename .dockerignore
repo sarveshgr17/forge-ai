@@ -1,9 +1,17 @@
+# Only what the Dockerfiles copy. Everything else stays out of the build context.
+*
+!.npmrc
+!.pnpmfile.cjs
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps
+!packages
 **/node_modules
 **/dist
 **/coverage
 **/generated
+**/test
 **/.env
 **/.env.*
-.git
-.claude
-docs

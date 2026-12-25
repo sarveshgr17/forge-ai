@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Actions are pinned to commits, because a tag can be moved to other code.
+jobs:
+  verify:
+    name: Lint, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Generate the Prisma client
+        run: pnpm --filter api db:generate
+        env:
+          DATABASE_URL: postgresql://unused # it does not connect
+      - run: pnpm lint
+      - run: pnpm typecheck
+
+      # Unit tests use the real Postgres, Redis, storage, images and sandboxes too (D16).
+      - name: Start the services
+        run: |
+          docker version --format 'Docker {{.Server.Version}}' # 28 or later (D46)
+          docker compose up -d --build --wait --wait-timeout 600
+      - name: Unit tests
+        run: pnpm test
+      - name: End-to-end tests
+        run: pnpm test:e2e
+      - name: Logs of the services
+        if: failure()
+        run: docker compose ps -a && docker compose logs --no-color --tail 300
+
+  images:
+    name: Image ${{ matrix.image }}
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: forge-api, app: api }
+          - { image: forge-migrate, app: api, target: migrate }
+          - { image: forge-runner, app: runner }
+          - { image: forge-preview-proxy, app: preview-proxy }
+          - { image: forge-web, app: web }
+    env:
+      IMAGE: ${{ matrix.image }}
+      DOCKERFILE: apps/${{ matrix.app }}/Dockerfile
+      TARGET: ${{ matrix.target }}
+      # From Docker Hub, by digest. The action's tags were once replaced by an attacker's.
+      TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --pull -f "$DOCKERFILE" ${TARGET:+--target "$TARGET"} -t "$IMAGE" .
+      - name: Scan for vulnerabilities that have a fix
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro "$TRIVY" image \
+            --scanners vuln,secret --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 "$IMAGE"
