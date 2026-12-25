@@ -315,3 +315,47 @@ Compose sets it by default. The billing page then still shows plan and usage; ch
 ## D61: The API tests use at most 6 workers, and run after the small projects and before the runner's
 
 **Why:** With a worker per core, a machine with 16 cores and 7 GB of memory froze for seconds at a time. Transactions then ran into Prisma's 5-second limit, and unrelated tests failed now and then. Fewer workers are also faster there.
+
+## D62: Browser tabs share one lock for every request that changes the refresh cookie
+
+Refresh, sign-in and sign-out run under a Web Lock. New access tokens go to the user's other tabs over a `BroadcastChannel`, and are only ever in memory. Without Web Locks, only the requests within one tab wait for each other.
+
+**Why:** Completes D19. A `BroadcastChannel` cannot exclude anybody, so it is no substitute for the lock. Browsers only lack locks on pages without https, where the `Secure` cookie does not work either. What remains: a page that is closed during a refresh gives up the lock, and a page opened in that moment can end the session.
+
+## D63: A manual edit is checked against the file that it started from, not only against the head
+
+The editor remembers the file's hash. If the head moved but this file did not change, saving uses the new head. If the file did change, the user must choose: load the latest version, or save theirs over it.
+
+**Why:** The API only compares heads (D2), so by itself it would report a conflict for a change to any other file, or let a client that simply sends the newest head overwrite this one.
+
+## D64: Leaving a project stops its AI turn, after a question
+
+**Why:** The server ends a turn when its client goes (D3), and each project's panels start afresh. Turns that go on without a client would need a way to join them again.
+
+## D65: The preview gets a new ticket after 50 minutes, by loading it again
+
+A preview is only opened once its tab has been looked at. When an AI turn or a restore makes it out of date (D45), the panel says so and offers a new deploy.
+
+**Why:** The cookie lasts an hour (D53). Its WebSocket ends then anyway, upon which Vite's client reloads the page, so a hidden second frame would not save the app's state either. An open preview keeps its sandbox alive (D54), hence not before it is wanted.
+
+## D66: Monaco comes without its language services
+
+There is highlighting for the usual web languages, but no type checks or completions from TypeScript.
+
+**Why:** The TypeScript service alone is 12 MB, and the build ran out of memory with it. Without the project's packages it would report every import as missing.
+
+## D67: The web app and the API share an origin; Vite passes `/api` on
+
+This holds for the dev server and in Compose, where `vite preview` serves the production build until M9 brings Nginx. Port 5173 is fixed, so stop the `web` container before starting the dev server.
+
+**Why:** The refresh cookie is first-party and no CORS is needed. On any other port, the Origin check (D24) would refuse every write.
+
+## D68: The browser of the end-to-end tests runs in Playwright's own Docker image
+
+It joins the Compose network and finds the services there under their public names.
+
+**Why:** Chromium needs system libraries that have to be installed as root, while Docker is needed anyway. The first run downloads the image, which is large.
+
+## D69: React Router stays at 7, and Tailwind is configured in CSS
+
+**Why:** React Router 8 needs React 19, and SPEC says 18. Tailwind 4 has its theme in `brand/tokens.css`, so there is no `tailwind.config.ts` as listed in PLAN.

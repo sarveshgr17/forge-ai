@@ -11,6 +11,7 @@ export default defineConfig({
       "apps/api",
       "apps/preview-proxy",
       "apps/runner",
+      "apps/web",
       {
         test: {
           name: "infra",

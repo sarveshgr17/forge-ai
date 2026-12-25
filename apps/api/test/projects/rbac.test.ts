@@ -83,6 +83,7 @@ const ROUTES: Row[] = [
     success: 201,
     body: ({ headId }) => ({ baseSnapshotId: headId }),
   },
+  { method: "GET", url: "/api/projects/:projectId/messages", role: "VIEWER", success: 200 },
   {
     method: "POST",
     url: "/api/projects/:projectId/chat/stream",

@@ -1,6 +1,7 @@
-import { chatRequestSchema, DomainError } from "@forge/shared";
+import { chatRequestSchema, DomainError, listMessagesSchema } from "@forge/shared";
 import type { FastifyInstance } from "fastify";
 import { CHAT_RATE_LIMIT } from "../../plugins/rate-limit.ts";
+import { listMessages } from "./messages.ts";
 import type { ChatModel } from "./model.ts";
 import { createChatService } from "./service.ts";
 
@@ -8,6 +9,10 @@ export function registerChatRoutes(app: FastifyInstance, model: ChatModel | unde
   const chat = createChatService(app);
   // Before the server waits for open connections, because a turn holds one.
   app.addHook("preClose", () => chat.close());
+
+  app.get("/api/projects/:projectId/messages", { config: { projectRole: "VIEWER" } }, (request) =>
+    listMessages(app.prisma, request.projectId, listMessagesSchema.parse(request.query)),
+  );
 
   app.post(
     "/api/projects/:projectId/chat/stream",

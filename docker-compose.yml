@@ -197,6 +197,30 @@ services:
       timeout: 5s
       retries: 30
 
+  # The web app, at http://localhost:5173. To work on it, stop this and run Vite's dev server:
+  # docker compose stop web && pnpm --filter web dev
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    init: true
+    depends_on:
+      api: { condition: service_healthy }
+    environment:
+      API_URL: http://api:3000
+    ports:
+      # The API only accepts writes from WEB_ORIGIN, so change both together.
+      - "127.0.0.1:${WEB_PORT:-5173}:5173"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   # The only container that has the Docker socket. Apart from creating containers and networks,
   # the runner can only touch what is named like a sandbox, and it cannot mount host folders.
   docker-socket-proxy:

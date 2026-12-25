@@ -14,6 +14,7 @@ import type { Redis } from "ioredis";
 
 export const apiUrl = `http://127.0.0.1:${process.env.API_PORT ?? "3000"}`;
 export const previewPort = Number(process.env.PREVIEW_PORT ?? "3002");
+export const webOrigin = `http://localhost:${process.env.WEB_PORT ?? "5173"}`;
 export const docker = new Docker();
 
 /** A new user, who can do what the web app will do. */
@@ -28,16 +29,14 @@ export async function signUp() {
       ...(body && { body: JSON.stringify(body) }),
     });
 
-  const signup = await send("POST", "/api/auth/signup", {
-    email: `e2e-${randomUUID()}@example.com`,
-    name: "E2E",
-    password: randomUUID(),
-  });
+  const credentials = { email: `e2e-${randomUUID()}@example.com`, password: randomUUID() };
+  const signup = await send("POST", "/api/auth/signup", { ...credentials, name: "E2E" });
   if (!signup.ok) throw new Error(`Signup failed: ${await signup.text()}`);
   const { accessToken } = authResponseSchema.parse(await signup.json());
   const call = (method: string, path: string, body?: object) => send(method, path, body, accessToken);
 
   return {
+    ...credentials,
     call,
 
     async createProject() {

@@ -28,3 +28,10 @@ export const chatMessageSchema = z.object({
   createdAt: z.iso.datetime(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
+
+/** Query of the message list, newest first. `before` is the last `seq` already seen. */
+export const listMessagesSchema = z.object({
+  before: z.coerce.number().pipe(z.int().positive()).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type ListMessagesInput = z.infer<typeof listMessagesSchema>;
