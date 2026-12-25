@@ -89,3 +89,37 @@ PLAN M1 calls for a one-shot job. It does its work once, then idles behind a hea
 ## D18: Postgres is published on host port 55432, not 5432
 
 **Why:** 5432 is often taken by a local Postgres, including on the Windows side of WSL, where `ss` does not show it. `POSTGRES_PORT` and `DATABASE_URL` override it.
+
+## D19: Any reuse of a refresh token revokes its family, even when two refreshes merely race
+
+One request wins the race; the other counts as reuse, so both end up signed out. The web app must therefore refresh from one tab at a time (M7).
+
+**Why:** The server cannot tell a second tab from a thief. A grace period would let a stolen token work for its length.
+
+## D20: Refresh, reuse and logout lock the `User` row before reading the token
+
+**Why:** Otherwise, revoking a family could miss a token that a concurrent refresh is adding to it.
+
+## D21: Refresh tokens last 30 days from their last use
+
+**Why:** Active users stay signed in. There is no absolute limit on a session, which is acceptable because reuse is detected.
+
+## D22: The auth limit of 10 requests a minute per IP is counted separately for each route
+
+**Why:** Reloading the page a few times calls refresh, and should not lock anyone out of login.
+
+## D23: The path guard is the first `onRequest` hook, not a step before the router
+
+It checks the raw URL and also rejects encoded slashes and double encoding. File paths therefore travel in queries and bodies, never in URL segments.
+
+**Why:** It still runs before auth, rate limits and handlers, for unknown routes too, and keeps logging and the shared error body.
+
+## D24: The Origin check allows writes that have no `Origin` header
+
+**Why:** Browsers always send it on cross-origin writes. Requests without it come from non-browser clients such as Stripe webhooks.
+
+## D25: API tests use a second database, named like the development one plus `_test`
+
+It is created and migrated automatically and never emptied; tests use unique data instead.
+
+**Why:** Development data is safe, and two test runs can overlap.

@@ -8,6 +8,7 @@ export default defineConfig({
   test: {
     projects: [
       "packages/*",
+      "apps/api",
       {
         test: {
           name: "infra",

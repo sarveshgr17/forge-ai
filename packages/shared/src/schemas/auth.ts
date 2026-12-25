@@ -4,7 +4,13 @@ export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email
 
 export const signupSchema = z.object({
   email: emailSchema,
-  name: z.string().trim().min(1).max(50),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(50)
+    // Postgres cannot store NUL, and the rest have no place in a name.
+    .refine((name) => !/\p{Cc}/u.test(name), "Name must not contain control characters"),
   password: z.string().min(10).max(72),
 });
 export type SignupInput = z.infer<typeof signupSchema>;

@@ -1,0 +1,73 @@
+import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
+import { z } from "zod";
+
+function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyObject {
+  try {
+    const key = createPrivateKey({
+      key: Buffer.from(value, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    if (key.asymmetricKeyType === "ed25519") return key;
+  } catch {
+    // Reported below, without the key material.
+  }
+  context.addIssue({
+    code: "custom",
+    message: "Must be a base64 PKCS#8 Ed25519 key. Create one with: node scripts/generate-keys.ts",
+  });
+  return z.NEVER;
+}
+
+const envSchema = z.object({
+  HOST: z.string().min(1).default("127.0.0.1"),
+  PORT: z.coerce.number().int().min(0).max(65_535).default(3000),
+  LOG_LEVEL: z
+    .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+    .default("info"),
+  DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().min(1),
+  WEB_ORIGIN: z
+    .url()
+    .refine((value) => URL.parse(value)?.origin === value, "Must be an origin, with no path"),
+  /** Comma-separated proxy addresses or CIDRs whose X-Forwarded-For is believed. */
+  TRUST_PROXY: z.string().default(""),
+  JWT_PRIVATE_KEY: z.string().transform(parseEd25519Key),
+  JWT_ISSUER: z.string().min(1).default("forge-api"),
+  JWT_AUDIENCE: z.string().min(1).default("forge-web"),
+});
+
+export interface Config {
+  host: string;
+  port: number;
+  logLevel: string;
+  databaseUrl: string;
+  redisUrl: string;
+  webOrigin: string;
+  trustProxy: string | false;
+  jwt: { privateKey: KeyObject; publicKey: KeyObject; issuer: string; audience: string };
+}
+
+/** Throws an error that names every invalid variable, but never its value. */
+export function loadConfig(env: NodeJS.ProcessEnv): Config {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(`Invalid environment:\n${z.prettifyError(parsed.error)}`);
+  }
+  const { data } = parsed;
+  return {
+    host: data.HOST,
+    port: data.PORT,
+    logLevel: data.LOG_LEVEL,
+    databaseUrl: data.DATABASE_URL,
+    redisUrl: data.REDIS_URL,
+    webOrigin: data.WEB_ORIGIN,
+    trustProxy: data.TRUST_PROXY === "" ? false : data.TRUST_PROXY,
+    jwt: {
+      privateKey: data.JWT_PRIVATE_KEY,
+      publicKey: createPublicKey(data.JWT_PRIVATE_KEY),
+      issuer: data.JWT_ISSUER,
+      audience: data.JWT_AUDIENCE,
+    },
+  };
+}

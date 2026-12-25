@@ -46,6 +46,10 @@ describe("signupSchema", () => {
     expect(signupSchema.safeParse({ ...signup, name: "   " }).success).toBe(false);
   });
 
+  it("rejects control characters in a name", () => {
+    expect(signupSchema.safeParse({ ...signup, name: "a\u0000b" }).success).toBe(false);
+  });
+
   it("does not alter the password", () => {
     const password = "  Spaces And CASE  ";
     expect(signupSchema.parse({ ...signup, password }).password).toBe(password);

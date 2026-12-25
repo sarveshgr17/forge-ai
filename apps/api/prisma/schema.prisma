@@ -1,0 +1,281 @@
+generator client {
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  previewFeatures = ["partialIndexes"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ProjectRole {
+  OWNER
+  EDITOR
+  VIEWER
+}
+
+enum SnapshotSource {
+  SEED
+  AI
+  MANUAL
+  RESTORE
+}
+
+enum ChatRole {
+  USER
+  ASSISTANT
+}
+
+enum TurnStatus {
+  COMPLETED
+  ABORTED
+  FAILED
+}
+
+enum UsageOutcome {
+  COMPLETED
+  ABORTED
+  FAILED
+  EXPIRED // settled by the sweep after an API crash
+}
+
+enum Plan {
+  FREE
+  PRO
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  TRIALING
+  PAST_DUE
+  UNPAID
+  PAUSED
+  INCOMPLETE
+  INCOMPLETE_EXPIRED
+  CANCELED
+}
+
+enum SandboxProviderKind {
+  DOCKER
+  K8S
+}
+
+enum SandboxStatus {
+  QUEUED
+  PROVISIONING
+  SYNCING
+  INSTALLING
+  READY
+  FAILED // terminal
+  STOPPED // terminal: replaced, stopped by a user, or project deleted
+  EXPIRED // terminal: reaped after its TTL
+}
+
+model User {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  email        String   @unique @db.VarChar(254) // CHECK: lowercase
+  name         String   @db.VarChar(50)
+  passwordHash String
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  refreshTokens RefreshToken[]
+  memberships   ProjectMember[]
+  snapshots     ProjectSnapshot[]
+  messages      ChatMessage[]
+  usageLogs     UsageLog[]
+  subscription  Subscription?
+  sandboxes     SandboxSession[]
+}
+
+/// One row per issued token. Only the SHA-256 of the token is stored.
+model RefreshToken {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  userId       String    @db.Uuid
+  familyId     String    @db.Uuid // one family per login
+  tokenHash    String    @unique @db.Char(64)
+  replacedById String?   @unique @db.Uuid
+  expiresAt    DateTime  @db.Timestamptz(3)
+  revokedAt    DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replacedBy RefreshToken? @relation("Rotation", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces   RefreshToken? @relation("Rotation")
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model Project {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  name           String   @db.VarChar(100)
+  headSnapshotId String?  @db.Uuid // null only inside the creating transaction
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  // Composite: the head must belong to this project.
+  headSnapshot ProjectSnapshot? @relation("Head", fields: [id, headSnapshotId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  members   ProjectMember[]
+  snapshots ProjectSnapshot[] @relation("ProjectSnapshots")
+  messages  ChatMessage[]
+  usageLogs UsageLog[]
+  sandboxes SandboxSession[]
+
+  @@unique([id, headSnapshotId])
+}
+
+model ProjectMember {
+  projectId String      @db.Uuid
+  userId    String      @db.Uuid
+  role      ProjectRole
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime    @updatedAt @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, userId])
+  @@index([userId])
+}
+
+/// Immutable once committed.
+model ProjectSnapshot {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  projectId      String         @db.Uuid
+  version        Int
+  source         SnapshotSource
+  parentId       String?        @db.Uuid
+  restoredFromId String?        @db.Uuid
+  authorId       String?        @db.Uuid
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+
+  project      Project          @relation("ProjectSnapshots", fields: [projectId], references: [id], onDelete: Cascade)
+  author       User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  parent       ProjectSnapshot? @relation("Parent", fields: [projectId, parentId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction)
+  restoredFrom ProjectSnapshot? @relation("RestoredFrom", fields: [projectId, restoredFromId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  children  ProjectSnapshot[] @relation("Parent")
+  restores  ProjectSnapshot[] @relation("RestoredFrom")
+  headOf    Project?          @relation("Head")
+  files     SnapshotFile[]
+  messages  ChatMessage[]
+  sandboxes SandboxSession[]
+
+  @@unique([projectId, version])
+  @@unique([projectId, id]) // target of the composite foreign keys
+  @@index([projectId, parentId])
+  @@index([projectId, restoredFromId])
+  @@index([authorId])
+}
+
+/// Content lives in S3 at blobs/<sha256>.
+model SnapshotFile {
+  snapshotId String @db.Uuid
+  path       String @db.VarChar(512)
+  sha256     String @db.Char(64)
+  sizeBytes  Int
+
+  snapshot ProjectSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@id([snapshotId, path])
+  @@index([sha256])
+}
+
+model ChatMessage {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  projectId  String     @db.Uuid
+  turnId     String     @db.Uuid // shared by the user and assistant messages of one turn
+  seq        Int
+  role       ChatRole
+  status     TurnStatus
+  content    String
+  toolCalls  Json? // assistant only: tool names, paths and outcomes, not file bodies
+  authorId   String?    @db.Uuid // null for assistant messages
+  snapshotId String?    @db.Uuid // assistant only: snapshot this turn produced
+  createdAt  DateTime   @default(now()) @db.Timestamptz(3)
+
+  project  Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author   User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  snapshot ProjectSnapshot? @relation(fields: [projectId, snapshotId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([projectId, seq])
+  @@unique([turnId, role])
+  @@index([projectId, snapshotId])
+  @@index([authorId])
+}
+
+/// Quota ledger. One row per AI turn: reserved first, settled exactly once.
+model UsageLog {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  userId           String        @db.Uuid
+  projectId        String?       @db.Uuid
+  turnId           String        @unique @db.Uuid
+  model            String        @db.VarChar(100)
+  usageDate        DateTime      @db.Date // UTC day the reservation counts against
+  reservedTokens   Int
+  promptTokens     Int           @default(0)
+  completionTokens Int           @default(0) // excludes thinking
+  thinkingTokens   Int           @default(0)
+  chargedTokens    Int           @default(0) // prompt + completion + thinking
+  isEstimated      Boolean       @default(false)
+  outcome          UsageOutcome? // null while reserved
+  expiresAt        DateTime      @db.Timestamptz(3)
+  settledAt        DateTime?     @db.Timestamptz(3)
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([userId, usageDate])
+  @@index([projectId])
+  @@index([expiresAt], where: { settledAt: null }, map: "UsageLog_unsettled_expiresAt_idx")
+}
+
+/// Created with plan FREE at signup.
+model Subscription {
+  id                   String             @id @default(uuid(7)) @db.Uuid
+  userId               String             @unique @db.Uuid
+  plan                 Plan               @default(FREE)
+  status               SubscriptionStatus @default(ACTIVE)
+  stripeCustomerId     String?            @unique @db.VarChar(255)
+  stripeSubscriptionId String?            @unique @db.VarChar(255)
+  stripePriceId        String?            @db.VarChar(255)
+  currentPeriodEnd     DateTime?          @db.Timestamptz(3)
+  cancelAtPeriodEnd    Boolean            @default(false)
+  lastStripeEventAt    DateTime?          @db.Timestamptz(3)
+  createdAt            DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime           @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// Live while endedAt is null.
+model SandboxSession {
+  id           String              @id @default(uuid(7)) @db.Uuid
+  projectId    String              @db.Uuid
+  snapshotId   String              @db.Uuid // last snapshot synced into the sandbox
+  userId       String              @db.Uuid // who deployed; the cap counts against them
+  provider     SandboxProviderKind
+  providerRef  String?             @db.VarChar(255) // container ID or pod name
+  slug         String              @unique @db.Char(24)
+  jobId        String              @unique @db.VarChar(64)
+  status       SandboxStatus       @default(QUEUED)
+  errorCode    String?             @db.VarChar(64)
+  lastActiveAt DateTime            @default(now()) @db.Timestamptz(3)
+  expiresAt    DateTime            @db.Timestamptz(3)
+  readyAt      DateTime?           @db.Timestamptz(3)
+  endedAt      DateTime?           @db.Timestamptz(3)
+  createdAt    DateTime            @default(now()) @db.Timestamptz(3)
+
+  project  Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  snapshot ProjectSnapshot @relation(fields: [projectId, snapshotId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction)
+  user     User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId], where: { endedAt: null }, map: "SandboxSession_one_live_per_project_key")
+  @@index([userId], where: { endedAt: null }, map: "SandboxSession_live_userId_idx")
+  @@index([expiresAt], where: { endedAt: null }, map: "SandboxSession_live_expiresAt_idx")
+  @@index([projectId, snapshotId])
+}
