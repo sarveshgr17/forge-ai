@@ -212,7 +212,7 @@ The reap job asks the API whether the time is up. If activity has extended it, t
 
 ## D43: A sandbox ends 30 minutes after the last activity, and 4 hours after it was created at the latest
 
-Until the preview proxy exists (M6), only pushed edits count as activity.
+Pushed edits and preview traffic (D54) count as activity.
 
 **Why:** SPEC gives the idle time but no maximum. Without one, a tab left open would keep a sandbox forever.
 
@@ -261,3 +261,57 @@ The runner sets `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`, which Vite provides fo
 ## D51: Runner and API tests use queues and container names of their own
 
 **Why:** The Compose runner is up during `pnpm test`. It would take the tests' jobs, and remove their sandboxes as orphans.
+
+## D52: Tickets are signed with a secret that the API and the preview proxy share, not with the API's JWT key
+
+The proxy remembers each used ticket in Redis until it has expired. If Redis is down, it refuses tickets. The preview cookie is signed with the same secret but for another audience, so neither passes for the other.
+
+**Why:** The proxy must sign cookies anyway, so a public key would not spare it a secret. Compose makes a new JWT key at each start (D49), which the proxy would have to follow.
+
+## D53: The preview cookie lasts one hour and is not renewed by use
+
+WebSockets are closed when the cookie that opened them ends. The web app must fetch a new ticket before then (M7).
+
+**Why:** The proxy does not know who is still a member. This limits how long someone who was removed keeps the preview.
+
+## D54: The proxy reports activity to the internal API, at most once a minute per sandbox, with a token that opens only that route
+
+Requests with a valid cookie count, and so does anything the browser sends on a WebSocket. Vite's client sends a ping every 30 seconds, so an open tab keeps a sandbox until the 4-hour limit (D43).
+
+**Why:** Keeping activity in Redis would bring back the gap that D41 closes. The proxy faces the internet, and with the runner's token it could read every project's files.
+
+## D55: The preview cookie is called `__Host-forge_preview` on https, and `forge_preview` on http
+
+The proxy also removes `Domain` from the cookies that apps set, and refuses requests whose `Origin` is not the preview itself.
+
+**Why:** All previews share a parent domain, so one could plant cookies for another or send requests with the user's cookie. The prefix prevents planting, but not every browser accepts it on `http://localhost`. What remains: a script can still set cookies of other names for the parent domain. In production, that domain should be on the Public Suffix List.
+
+## D56: The runner connects the preview proxy to the network of each sandbox
+
+**Why:** Sandboxes have no other way in (D8), and need none. The costs: a sandbox can reach the proxy's port, where it needs a cookie like anyone else. If the proxy's container is recreated, not just restarted, running previews answer 502 until they are deployed again.
+
+## D57: The proxy is written on `node:http`, without a proxy library
+
+It passes on only WebSocket upgrades, opens a new connection for each request, and hides the user's IP address from the app.
+
+**Why:** Most of the code is about what must not get through: cookies, forged headers, other protocols. A library would still leave that to us.
+
+## D58: A Stripe event only says which customer to look at
+
+We then list all of the customer's subscriptions while holding the row lock, and keep the best one: paid before unpaid before ended, then the newest. An event older than `lastStripeEventAt` is skipped, but one from the same second is not, because Stripe's times are in whole seconds.
+
+**Why:** Refines D12. With only the event's own subscription, the end of an old one could overwrite a new one. The cost is a database connection held during a call to Stripe, for at most 8 seconds a call.
+
+## D59: Checkout asks Stripe first whether the customer has a subscription, and answers 409 if so
+
+**Why:** Our copy is behind until the webhook arrives, and a second click would sell a second subscription. What remains: two checkouts opened before either is paid. Stripe can prevent that with its setting that limits customers to one subscription.
+
+## D60: The API does not start without Stripe keys unless `STRIPE_DISABLED=true`
+
+Compose sets it by default. The billing page then still shows plan and usage; checkout, portal and webhook answer 503.
+
+**Why:** A production deploy that lacks a key fails at once, instead of silently giving up on payments.
+
+## D61: The API tests use at most 6 workers, and run after the small projects and before the runner's
+
+**Why:** With a worker per core, a machine with 16 cores and 7 GB of memory froze for seconds at a time. Transactions then ran into Prisma's 5-second limit, and unrelated tests failed now and then. Fewer workers are also faster there.

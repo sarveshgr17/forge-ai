@@ -20,7 +20,10 @@ function sessionIdOf({ sessionId }: SandboxParams["Params"]): string {
   return sessionId;
 }
 
-/** The caller is the runner, which `server.ts` has checked. There is no user here. */
+/**
+ * `server.ts` has checked the caller: the runner, or the preview proxy where a route says so.
+ * There is no user here.
+ */
 export function registerInternalRoutes(internal: FastifyInstance, sandboxes: Sandboxes): void {
   internal.post<SandboxParams>(`${SANDBOX}/status`, (request) =>
     sandboxes.report(sessionIdOf(request.params), reportStatusSchema.parse(request.body)),
@@ -44,6 +47,15 @@ export function registerInternalRoutes(internal: FastifyInstance, sandboxes: San
 
   internal.post<SandboxParams>(`${SANDBOX}/expire`, (request) =>
     sandboxes.expire(sessionIdOf(request.params)),
+  );
+
+  internal.post<SandboxParams>(
+    `${SANDBOX}/activity`,
+    { config: { caller: "preview-proxy" } },
+    async (request, reply) => {
+      await sandboxes.touch(sessionIdOf(request.params));
+      return reply.code(204).send();
+    },
   );
 
   internal.post(`${SANDBOXES}/reconcile`, async (request) => {

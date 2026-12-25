@@ -29,3 +29,16 @@ export const dailyUsageSchema = z.object({
   limitTokens: z.int().positive(),
 });
 export type DailyUsage = z.infer<typeof dailyUsageSchema>;
+
+/** The billing page. */
+export const billingSchema = z.object({
+  /** False when payments are switched off. The plan then cannot be changed. */
+  isEnabled: z.boolean(),
+  subscription: subscriptionSchema,
+  usage: dailyUsageSchema,
+});
+export type Billing = z.infer<typeof billingSchema>;
+
+/** A page of Stripe's to send the user to. */
+export const billingRedirectSchema = z.object({ url: z.url() });
+export type BillingRedirect = z.infer<typeof billingRedirectSchema>;

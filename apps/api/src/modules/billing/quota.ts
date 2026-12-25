@@ -30,21 +30,33 @@ export async function lockUser(tx: Prisma.TransactionClient, userId: string): Pr
   await tx.$queryRaw`SELECT 1 FROM "User" WHERE "id" = ${userId}::uuid FOR NO KEY UPDATE`;
 }
 
-/** What is left of a day's limit. Open reservations count in full, except `exceptTurnId`'s. */
-async function remainingTokens(
-  tx: Prisma.TransactionClient,
-  { userId, usageDate, exceptTurnId }: { userId: string; usageDate: Date; exceptTurnId: string },
+interface UsageQuery {
+  userId: string;
+  usageDate: Date;
+  exceptTurnId?: string;
+}
+
+/** A user's tokens of one UTC day. Open reservations count in full, except `exceptTurnId`'s. */
+export async function usedTokens(
+  db: Prisma.TransactionClient,
+  { userId, usageDate, exceptTurnId }: UsageQuery,
 ): Promise<number> {
   const day = usageDate.toISOString().slice(0, 10);
-  const subscription = await tx.subscription.findUnique({ where: { userId } });
-  const [row] = await tx.$queryRaw<{ used: bigint }[]>`
+  const [row] = await db.$queryRaw<{ used: bigint }[]>`
     SELECT COALESCE(
       SUM(CASE WHEN "settledAt" IS NULL THEN "reservedTokens" ELSE "chargedTokens" END), 0
     )::bigint AS "used"
     FROM "UsageLog"
     WHERE "userId" = ${userId}::uuid AND "usageDate" = ${day}::date
-      AND "turnId" <> ${exceptTurnId}::uuid`;
-  return dailyTokenLimit(subscription) - Number(row?.used ?? 0);
+      AND "turnId" IS DISTINCT FROM ${exceptTurnId ?? null}::uuid`;
+  return Number(row?.used ?? 0);
+}
+
+/** What is left of a day's limit. */
+async function remainingTokens(tx: Prisma.TransactionClient, query: UsageQuery): Promise<number> {
+  const { userId } = query;
+  const subscription = await tx.subscription.findUnique({ where: { userId } });
+  return dailyTokenLimit(subscription) - (await usedTokens(tx, query));
 }
 
 /** Sets tokens aside before the model is called, or throws QUOTA_EXCEEDED. */

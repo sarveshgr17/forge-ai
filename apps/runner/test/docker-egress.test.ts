@@ -110,7 +110,7 @@ describe("a sandbox cannot connect to", () => {
     const network = await docker.getNetwork(name ?? "").inspect();
     const containers = Object.values(network.Containers ?? {}).map((container) => container.IPv4Address);
     const addresses = containers.map((address) => address.replace(/\/.*/, ""));
-    expect(addresses).toHaveLength(2); // this sandbox and the egress proxy
+    expect(addresses).toHaveLength(3); // this sandbox and the two proxies
 
     // Whoever has an address answers, if only with a refusal. A gateway would have the first.
     const prefix = addresses[0]?.replace(/\.\d+$/, "") ?? "";

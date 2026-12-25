@@ -13,6 +13,9 @@ it.each([
   "S3_ACCESS_KEY_ID",
   "S3_SECRET_ACCESS_KEY",
   "INTERNAL_API_TOKEN",
+  "PREVIEW_API_TOKEN",
+  "PREVIEW_SECRET",
+  "PREVIEW_URL",
 ])(
   "names %s when it is missing or empty",
   (name) => {
@@ -37,4 +40,13 @@ it("refuses a short internal token, without printing it", () => {
   const load = () => loadConfig({ ...testEnv, INTERNAL_API_TOKEN: "too-short" });
   expect(load).toThrow("INTERNAL_API_TOKEN");
   expect(load).not.toThrow("too-short");
+});
+
+it("refuses the same token for the runner and the preview proxy", () => {
+  const load = () => loadConfig({ ...testEnv, PREVIEW_API_TOKEN: testEnv.INTERNAL_API_TOKEN });
+  expect(load).toThrow("PREVIEW_API_TOKEN");
+});
+
+it("refuses a preview URL with a path", () => {
+  expect(() => loadConfig({ ...testEnv, PREVIEW_URL: "https://preview.test/x" })).toThrow("PREVIEW_URL");
 });

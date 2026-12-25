@@ -41,6 +41,9 @@ export interface Sandboxes {
   expire: (sessionId: string) => Promise<ExpireResult>;
   /** Ends overdue sessions. Returns those of `sessionIds` that are over or do not exist. */
   reconcile: (sessionIds: string[]) => Promise<string[]>;
+
+  /** For the preview proxy: somebody is looking at the sandbox. */
+  touch: (sessionId: string) => Promise<void>;
 }
 
 /** Long enough for the runner to start each download, and no longer. */
@@ -85,15 +88,20 @@ export function createSandboxes(
       files.map(async (file) => ({ ...file, url: await blobs.presignGet(file.sha256, URL_TTL_S) })),
     );
 
+  /** Restarts the idle time. Does nothing if the session has ended meanwhile. */
+  async function extend({ id, createdAt }: SandboxSession): Promise<void> {
+    await prisma.sandboxSession.updateMany({
+      where: { id, endedAt: null },
+      data: { lastActiveAt: new Date(), expiresAt: idleExpiry(createdAt) },
+    });
+  }
+
   async function push(projectId: string): Promise<void> {
     try {
       const where = { projectId, endedAt: null, status: "READY" } as const;
       const session = await prisma.sandboxSession.findFirst({ where });
       if (!session) return; // a deploy in progress catches up when it is ready
-      await prisma.sandboxSession.updateMany({
-        where: { id: session.id, endedAt: null },
-        data: { lastActiveAt: new Date(), expiresAt: idleExpiry(session.createdAt) },
-      });
+      await extend(session);
       await jobs.sync({ sessionId: session.id });
     } catch (error) {
       log.warn({ err: error, projectId }, "Could not push an edit to the sandbox");
@@ -217,6 +225,10 @@ export function createSandboxes(
       const session = await prisma.sandboxSession.findUnique({ where: { id: sessionId } });
       if (!session || session.endedAt) return { over: true };
       return { over: false, expiresAt: session.expiresAt.toISOString() };
+    },
+
+    async touch(sessionId) {
+      await extend(await requireLive(sessionId));
     },
 
     async reconcile(sessionIds) {

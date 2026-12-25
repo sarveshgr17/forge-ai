@@ -20,6 +20,9 @@ export const REFRESH_COOKIE = "forge_refresh";
 export const PASSWORD = "correct horse battery";
 
 export const INTERNAL_TOKEN = "test-internal-token-0123456789abcdef";
+export const PREVIEW_API_TOKEN = "test-preview-token-0123456789abcdef";
+export const PREVIEW_SECRET = "test-preview-secret-0123456789abcdef";
+export const PREVIEW_URL = "https://preview.forge.test";
 
 const { privateKey } = generateKeyPairSync("ed25519");
 
@@ -33,6 +36,10 @@ export const testEnv = {
   JWT_PRIVATE_KEY: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
   LOG_LEVEL: "silent",
   INTERNAL_API_TOKEN: INTERNAL_TOKEN,
+  PREVIEW_API_TOKEN,
+  PREVIEW_SECRET,
+  PREVIEW_URL,
+  STRIPE_DISABLED: "true",
   QUEUE_PREFIX,
   ...testS3Env,
 };

@@ -26,7 +26,7 @@ async function collect(stream: NodeJS.ReadableStream): Promise<string> {
   return Buffer.concat(parts).toString();
 }
 
-/** Runs a script in a container of its own, like the preview proxy will be. */
+/** Runs a script in a container of its own, like the preview proxy. */
 export async function runOn(network: string, script: string, args: string[] = []) {
   const container = await docker.createContainer({
     Image: SANDBOX_IMAGE,

@@ -13,6 +13,8 @@ export async function setup(): Promise<void> {
   await docker.getImage(SANDBOX_IMAGE).inspect().catch((cause: unknown) => {
     throw new Error(`The image ${SANDBOX_IMAGE} is missing. ${HINT}`, { cause });
   });
-  const proxies = await docker.listContainers({ filters: { label: ["forge.egress-proxy=true"] } });
-  if (proxies.length === 0) throw new Error(`The egress proxy is not running. ${HINT}`);
+  for (const label of ["forge.egress-proxy=true", "forge.preview-proxy=true"]) {
+    const proxies = await docker.listContainers({ filters: { label: [label] } });
+    if (proxies.length === 0) throw new Error(`No container is running with ${label}. ${HINT}`);
+  }
 }

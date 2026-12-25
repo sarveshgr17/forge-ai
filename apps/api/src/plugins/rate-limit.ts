@@ -32,3 +32,6 @@ export const MEMBER_LOOKUP_RATE_LIMIT = PER_USER;
 
 /** One count for all of the user's projects. */
 export const CHAT_RATE_LIMIT = PER_USER;
+
+/** Checkout and portal, each of which makes something at Stripe. */
+export const BILLING_RATE_LIMIT = PER_USER;

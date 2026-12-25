@@ -6,6 +6,7 @@ export * from "./schemas/billing.ts";
 export * from "./schemas/chat.ts";
 export * from "./schemas/deploy.ts";
 export * from "./schemas/file.ts";
+export * from "./schemas/preview.ts";
 export * from "./schemas/project.ts";
 export * from "./schemas/runner.ts";
 export * from "./schemas/snapshot.ts";

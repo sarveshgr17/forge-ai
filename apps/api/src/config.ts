@@ -2,6 +2,8 @@ import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import type { S3Config } from "./lib/s3.ts";
 import type { AiConfig } from "./modules/ai/model.ts";
+import type { StripeConfig } from "./modules/billing/stripe.ts";
+import type { PreviewConfig } from "./modules/projects/preview-ticket.ts";
 import type { SandboxLimits } from "./modules/projects/sandboxes.ts";
 
 function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyObject {
@@ -22,6 +24,10 @@ function parseEd25519Key(value: string, context: z.RefinementCtx<string>): KeyOb
   return z.NEVER;
 }
 
+const STRIPE_KEYS = ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRO_PRICE_ID"] as const;
+
+const isOrigin = (value: string) => URL.parse(value)?.origin === value;
+
 const envSchema = z.object({
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(3000),
@@ -37,7 +43,7 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().min(1),
   WEB_ORIGIN: z
     .url()
-    .refine((value) => URL.parse(value)?.origin === value, "Must be an origin, with no path"),
+    .refine(isOrigin, "Must be an origin, with no path"),
   /** Comma-separated proxy addresses or CIDRs whose X-Forwarded-For is believed. */
   TRUST_PROXY: z.string().default(""),
   JWT_PRIVATE_KEY: z.string().transform(parseEd25519Key),
@@ -46,16 +52,40 @@ const envSchema = z.object({
   /** Without one the API still runs, but chat answers 503. */
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().default(""),
   AI_MODEL: z.string().min(1).max(100).default("gemini-3.8-flash"),
-  /** A second listener, for apps/runner only. Never publish its port. */
+  /** A second listener, for apps/runner and apps/preview-proxy. Never publish its port. */
   INTERNAL_HOST: z.string().min(1).default("127.0.0.1"),
   INTERNAL_PORT: z.coerce.number().int().min(0).max(65_535).default(3001),
   INTERNAL_API_TOKEN: z.string().min(32),
+  /** The preview proxy's own token. It can only report activity. */
+  PREVIEW_API_TOKEN: z.string().min(32),
+  /** Signs preview tickets. Must be the same for the API and the preview proxy. */
+  PREVIEW_SECRET: z.string().min(32),
+  /** Previews are on subdomains of this. In production, not on the web app's domain. */
+  PREVIEW_URL: z
+    .url({ protocol: /^https?$/ })
+    .refine(isOrigin, "Must be an origin, with no path"),
+  /** Without payments nobody can change plans. Unless this is set, the keys are needed. */
+  STRIPE_DISABLED: z.enum(["true", "false"]).default("false"),
+  STRIPE_SECRET_KEY: z.string().default(""),
+  STRIPE_WEBHOOK_SECRET: z.string().default(""),
+  STRIPE_PRO_PRICE_ID: z.string().default(""),
   /** Must be the same for the API and the runner. */
   QUEUE_PREFIX: z.string().min(1).default("forge:jobs"),
   SANDBOX_MAX_PER_USER: z.coerce.number().int().positive().default(2),
   SANDBOX_IDLE_TTL_MINUTES: z.coerce.number().positive().default(30),
   /** A sandbox ends after this long, however busy it is. */
   SANDBOX_MAX_LIFETIME_MINUTES: z.coerce.number().positive().default(240),
+}).superRefine((env, context) => {
+  const refuse = (name: keyof typeof env, message: string) => {
+    context.addIssue({ code: "custom", path: [name], message });
+  };
+  if (env.PREVIEW_API_TOKEN === env.INTERNAL_API_TOKEN) {
+    refuse("PREVIEW_API_TOKEN", "Must differ from the runner's token");
+  }
+  if (env.STRIPE_DISABLED === "true") return;
+  for (const name of STRIPE_KEYS) {
+    if (env[name] === "") refuse(name, "Needed, unless STRIPE_DISABLED=true");
+  }
 });
 
 export interface Config {
@@ -69,7 +99,10 @@ export interface Config {
   trustProxy: string | false;
   jwt: { privateKey: KeyObject; publicKey: KeyObject; issuer: string; audience: string };
   ai: AiConfig;
-  internal: { host: string; port: number; token: string };
+  internal: { host: string; port: number; token: string; previewToken: string };
+  preview: PreviewConfig;
+  /** Null when payments are switched off. */
+  stripe: StripeConfig | null;
   queuePrefix: string;
   sandbox: SandboxLimits;
 }
@@ -107,7 +140,17 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       host: data.INTERNAL_HOST,
       port: data.INTERNAL_PORT,
       token: data.INTERNAL_API_TOKEN,
+      previewToken: data.PREVIEW_API_TOKEN,
     },
+    preview: { url: data.PREVIEW_URL, secret: data.PREVIEW_SECRET },
+    stripe:
+      data.STRIPE_DISABLED === "true"
+        ? null
+        : {
+            secretKey: data.STRIPE_SECRET_KEY,
+            webhookSecret: data.STRIPE_WEBHOOK_SECRET,
+            proPriceId: data.STRIPE_PRO_PRICE_ID,
+          },
     queuePrefix: data.QUEUE_PREFIX,
     sandbox: {
       maxPerUser: data.SANDBOX_MAX_PER_USER,

@@ -20,6 +20,7 @@ const ROUTES = [
   ["POST", "/internal/sandboxes/:sessionId/synced"],
   ["POST", "/internal/sandboxes/:sessionId/expire"],
   ["POST", "/internal/sandboxes/reconcile"],
+  ["POST", "/internal/sandboxes/:sessionId/activity"],
 ] as const;
 
 describe("the internal listener", () => {

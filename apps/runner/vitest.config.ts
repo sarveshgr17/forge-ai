@@ -13,6 +13,6 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 60_000,
     maxWorkers: 3, // most files run real containers
-    sequence: { groupOrder: 1 }, // after the other projects
+    sequence: { groupOrder: 2 }, // after the other projects
   },
 });

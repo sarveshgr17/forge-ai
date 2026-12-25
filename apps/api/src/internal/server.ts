@@ -6,10 +6,18 @@ import { handleError, registerErrors } from "../plugins/errors.ts";
 import { registerPathGuard } from "../plugins/path-guard.ts";
 import { registerInternalRoutes } from "./routes.ts";
 
+declare module "fastify" {
+  interface FastifyContextConfig {
+    /** Who may use an internal route. The runner, unless it says otherwise. */
+    caller?: "runner" | "preview-proxy";
+  }
+}
+
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 /**
- * The API that only apps/runner uses. It has its own port, which must never be published, and
+ * The API for apps/runner, and one route for apps/preview-proxy, which has a token of its own
+ * because it faces the internet. It has its own port, which must never be published, and
  * it closes together with the public app, whose connections it shares.
  */
 export async function buildInternalServer(
@@ -25,9 +33,13 @@ export async function buildInternalServer(
   registerErrors(internal);
   registerPathGuard(internal);
 
-  const expected = digest(`Bearer ${config.internal.token}`);
+  const expected = {
+    runner: digest(`Bearer ${config.internal.token}`),
+    "preview-proxy": digest(`Bearer ${config.internal.previewToken}`),
+  };
   internal.addHook("onRequest", (request, _reply, done) => {
-    if (!timingSafeEqual(digest(request.headers.authorization ?? ""), expected)) {
+    const { caller = "runner" } = request.routeOptions.config;
+    if (!timingSafeEqual(digest(request.headers.authorization ?? ""), expected[caller])) {
       throw new DomainError("UNAUTHENTICATED", "Service token required");
     }
     done();

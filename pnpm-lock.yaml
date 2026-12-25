@@ -38,6 +38,9 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       bullmq:
         specifier: ^6.9.1
         version: 6.9.1(ioredis@6.2.0)(pg@8.23.1)
@@ -65,6 +68,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.19.5)(vite@6.4.6(@types/node@24.19.5)(jiti@2.7.0)(tsx@4.23.16))
+      ws:
+        specifier: ^8.23.4
+        version: 8.23.4
 
   apps/api:
     dependencies:
@@ -110,6 +116,9 @@ importers:
       jose:
         specifier: ^6.3.1
         version: 6.3.1
+      stripe:
+        specifier: ^23.4.0
+        version: 23.4.0(@types/node@24.19.5)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -141,6 +150,43 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.19.5)(vite@6.4.6(@types/node@24.19.5)(jiti@2.7.0)(tsx@4.23.16))
+
+  apps/preview-proxy:
+    dependencies:
+      '@forge/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      ioredis:
+        specifier: ^6.2.0
+        version: 6.2.0
+      jose:
+        specifier: ^6.3.1
+        version: 6.3.1
+      pino:
+        specifier: ^10.4.0
+        version: 10.4.0
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.0
+        version: 24.19.5
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vite:
+        specifier: 'catalog:'
+        version: 6.4.6(@types/node@24.19.5)(jiti@2.7.0)(tsx@4.23.16)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.19.5)(vite@6.4.6(@types/node@24.19.5)(jiti@2.7.0)(tsx@4.23.16))
+      ws:
+        specifier: ^8.23.4
+        version: 8.23.4
 
   apps/runner:
     dependencies:
@@ -1295,6 +1341,9 @@ packages:
 
   '@types/tar-stream@3.1.5':
     resolution: {integrity: sha512-zCUA6CSDw0t2cpQiZixpyzfubpeuVZmBr5wztvuCG4bhy7reX/9wGXdZxEzz2CjMFLQ32UPR/01jzUUSRJeCeQ==, tarball: https://registry.npmjs.org/@types/tar-stream/-/tar-stream-3.1.5.tgz}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==, tarball: https://registry.npmjs.org/@types/ws/-/ws-8.18.2.tgz}
 
   '@typescript-eslint/eslint-plugin@8.77.0':
     resolution: {integrity: sha512-qmuBlHsAtV301V38eoukXa5A61kTrAk3RCl0CDdoHryCo3z0Sq0+o8KqtYoLFSX5BtSYprI8BabtDa9CYXjyLA==, tarball: https://registry.npmjs.org/@typescript-eslint/eslint-plugin/-/eslint-plugin-8.77.0.tgz}
@@ -2480,6 +2529,15 @@ packages:
     resolution: {integrity: sha512-BrpvfNAE3dcvq7ll3xVumzjKjZQ5tI1sEUIKr3Uoks0XUl45St3FlatVqef9prk4jRDzhW6WZg+3bk93y6pLjA==, tarball: https://registry.npmjs.org/strip-final-newline/-/strip-final-newline-2.0.0.tgz}
     engines: {node: '>=6'}
 
+  stripe@23.4.0:
+    resolution: {integrity: sha512-9TCSxe0M1pQheiq1CwF0at7AOLZn3FWQma5KOk3k239jNZRMbknTsMeNPQO2xCxXEzDAoYn9LNznScfroZq91A==, tarball: https://registry.npmjs.org/stripe/-/stripe-23.4.0.tgz}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@types/node': '>=20'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
   tar-fs@2.1.6:
     resolution: {integrity: sha512-vsdruOmnweDIXJXWpfc5aszWMVOj6qFI+dXxNuprh6Kt+WrGJh1MQL/2xYUEzI3EX86o9b2Rop8ziIF5Ol/UoQ==, tarball: https://registry.npmjs.org/tar-fs/-/tar-fs-2.1.6.tgz}
 
@@ -2670,6 +2728,18 @@ packages:
 
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==, tarball: https://registry.npmjs.org/wrappy/-/wrappy-1.0.2.tgz}
+
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==, tarball: https://registry.npmjs.org/ws/-/ws-8.23.4.tgz}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
 
   xdg-app-paths@5.1.0:
     resolution: {integrity: sha512-RAQ3WkPf4KTU1A8RtFx3gWywzVKe00tfOPFfl2NDGqbIFENQO4kqAJp7mhQjNj/33W5x5hiWWUdyfPq/5SU3QA==, tarball: https://registry.npmjs.org/xdg-app-paths/-/xdg-app-paths-5.1.0.tgz}
@@ -3665,6 +3735,10 @@ snapshots:
       '@types/node': 18.19.130
 
   '@types/tar-stream@3.1.5':
+    dependencies:
+      '@types/node': 24.19.5
+
+  '@types/ws@8.18.2':
     dependencies:
       '@types/node': 24.19.5
 
@@ -4959,6 +5033,10 @@ snapshots:
 
   strip-final-newline@2.0.0: {}
 
+  stripe@23.4.0(@types/node@24.19.5):
+    optionalDependencies:
+      '@types/node': 24.19.5
+
   tar-fs@2.1.6:
     dependencies:
       chownr: 1.1.4
@@ -5110,6 +5188,8 @@ snapshots:
       strip-ansi: 6.0.1
 
   wrappy@1.0.2: {}
+
+  ws@8.23.4: {}
 
   xdg-app-paths@5.1.0:
     dependencies:

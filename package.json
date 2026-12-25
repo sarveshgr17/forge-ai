@@ -19,6 +19,7 @@
     "@types/dockerode": "^4.0.2",
     "@types/node": "^24.19.0",
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "bullmq": "^6.9.1",
     "dockerode": "^5.0.1",
     "eslint": "^10.17.0",
@@ -27,6 +28,7 @@
     "typescript": "catalog:",
     "typescript-eslint": "^8.77.0",
     "vite": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "ws": "^8.23.4"
   }
 }

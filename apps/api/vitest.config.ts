@@ -11,5 +11,8 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     globalSetup: ["test/setup.ts"],
     testTimeout: 15_000,
+    // One per core starves a small machine for seconds, and then transactions time out.
+    maxWorkers: 6,
+    sequence: { groupOrder: 1 }, // after the small projects
   },
 });

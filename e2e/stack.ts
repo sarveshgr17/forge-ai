@@ -13,6 +13,7 @@ import Docker from "dockerode";
 import type { Redis } from "ioredis";
 
 export const apiUrl = `http://127.0.0.1:${process.env.API_PORT ?? "3000"}`;
+export const previewPort = Number(process.env.PREVIEW_PORT ?? "3002");
 export const docker = new Docker();
 
 /** A new user, who can do what the web app will do. */
@@ -84,7 +85,7 @@ export async function resourcesOf(sessionId: string): Promise<string[]> {
   return [...containers.flatMap(({ Names }) => Names), ...networks.map(({ Name }) => Name)];
 }
 
-/** Runs a script on a sandbox's network, where M6 will put the preview proxy. */
+/** Runs a script on a sandbox's network, where the preview proxy is too. */
 async function runOnNetworkOf(sessionId: string, script: string, args: string[]): Promise<string> {
   const container = await docker.createContainer({
     Image: "forge-sandbox:local",

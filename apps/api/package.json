@@ -27,6 +27,7 @@
     "fastify": "^5.12.10",
     "ioredis": "^6.2.0",
     "jose": "^6.3.1",
+    "stripe": "^23.4.0",
     "zod": "catalog:"
   },
   "devDependencies": {

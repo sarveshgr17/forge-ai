@@ -2,6 +2,7 @@ import cookie from "@fastify/cookie";
 import { DomainError } from "@forge/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Redis } from "ioredis";
+import type Stripe from "stripe";
 import type { Config } from "./config.ts";
 import { createJobs, type Jobs } from "./lib/jobs.ts";
 import { createPrisma, type PrismaClient } from "./lib/prisma.ts";
@@ -11,10 +12,12 @@ import { createSignals, type Signals } from "./lib/signals.ts";
 import { type ChatModel, createChatModel } from "./modules/ai/model.ts";
 import { registerChatRoutes } from "./modules/ai/routes.ts";
 import { registerAuthRoutes } from "./modules/auth/routes.ts";
+import { registerBillingRoutes } from "./modules/billing/routes.ts";
 import { startSweep } from "./modules/billing/sweep.ts";
 import { registerFileRoutes } from "./modules/files/routes.ts";
 import { registerHealthRoutes } from "./modules/health/routes.ts";
 import { registerDeployRoutes } from "./modules/projects/deploy.ts";
+import { registerPreviewTicketRoute } from "./modules/projects/preview-ticket.ts";
 import { registerProjectRoutes } from "./modules/projects/routes.ts";
 import { createSandboxes, type Sandboxes } from "./modules/projects/sandboxes.ts";
 import { registerSnapshotRoutes } from "./modules/snapshots/routes.ts";
@@ -38,11 +41,14 @@ declare module "fastify" {
 
 /**
  * Builds the API without listening. Closing the app closes its connections. Tests pass a fake
- * `model`; otherwise it comes from the configuration.
+ * `model` or `stripe`; otherwise they come from the configuration.
  */
 export async function buildApp(
   config: Config,
-  { model = createChatModel(config.ai) }: { model?: ChatModel | undefined } = {},
+  {
+    model = createChatModel(config.ai),
+    stripe,
+  }: { model?: ChatModel | undefined; stripe?: Stripe | undefined } = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: config.logLevel },
@@ -82,9 +88,12 @@ export async function buildApp(
   await registerAuthRoutes(app, config.jwt);
   await registerProjectRoutes(app);
   registerDeployRoutes(app);
+  registerPreviewTicketRoute(app, config.preview);
   registerFileRoutes(app);
   registerSnapshotRoutes(app);
   registerChatRoutes(app, model);
+  const { stripe: stripeConfig, webOrigin } = config;
+  await registerBillingRoutes(app, { config: stripeConfig, webOrigin, client: stripe });
   startSweep(app);
   return app;
 }

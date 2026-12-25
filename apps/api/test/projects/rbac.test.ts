@@ -92,6 +92,7 @@ const ROUTES: Row[] = [
   },
   { method: "POST", url: "/api/projects/:projectId/deploy", role: "EDITOR", success: 202 },
   { method: "GET", url: "/api/projects/:projectId/deploy/:jobId/stream", role: "VIEWER", success: 200 },
+  { method: "POST", url: "/api/projects/:projectId/preview-ticket", role: "VIEWER", success: 200 },
 ];
 
 const RANK = { VIEWER: 0, EDITOR: 1, OWNER: 2 };
@@ -125,6 +126,7 @@ async function createTarget(): Promise<Target> {
     setRole(app, projectId, member, "EDITOR"),
   ]);
   const { jobId } = await createSession(app, { projectId, userId: owner.userId, status: "FAILED" });
+  await createSession(app, { projectId, userId: owner.userId, status: "READY" });
   return { projectId, headId, memberId: member.userId, jobId, invitee };
 }
 

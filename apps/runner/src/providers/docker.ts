@@ -12,6 +12,7 @@ const MIB = 1024 * 1024;
 
 const EGRESS_PROXY_LABEL = "forge.egress-proxy=true";
 const EGRESS_PROXY = "http://egress-proxy:3128";
+const PREVIEW_PROXY_LABEL = "forge.preview-proxy=true";
 
 const NAMESPACE_LABEL = "forge.namespace";
 const SESSION_LABEL = "forge.session";
@@ -57,7 +58,8 @@ async function createArchive({ files }: FileChanges): Promise<Buffer> {
 /**
  * Sandboxes as hardened containers, for local use and CI. They share the host's kernel.
  *
- * Each has a network of its own, on which there is only the egress proxy. The network is
+ * Each has a network of its own, on which there are only the egress proxy and the preview proxy.
+ * Neither passes traffic from one of its networks to another by itself. The network is
  * internal and its bridge has no address (this needs Docker 28), so nothing is routed out of
  * it, not even to the host.
  */
@@ -109,11 +111,10 @@ export function createDockerProvider({
     return { exitCode, output };
   }
 
-  async function connectEgressProxy(network: Docker.Network): Promise<void> {
-    const [proxy] = await docker.listContainers({ filters: { label: [EGRESS_PROXY_LABEL] } });
-    if (!proxy) throw new Error("The egress proxy is not running");
-    const EndpointConfig = { Aliases: [new URL(EGRESS_PROXY).hostname] };
-    await network.connect({ Container: proxy.Id, EndpointConfig });
+  async function connectProxy(network: Docker.Network, label: string, aliases: string[]): Promise<void> {
+    const [proxy] = await docker.listContainers({ filters: { label: [label] } });
+    if (!proxy) throw new Error(`No container is running with the label ${label}`);
+    await network.connect({ Container: proxy.Id, EndpointConfig: { Aliases: aliases } });
   }
 
   async function destroyContainer(sessionId: string): Promise<void> {
@@ -162,7 +163,8 @@ export function createDockerProvider({
         Labels,
       });
       // By name from here on, because the socket proxy does not know IDs.
-      await connectEgressProxy(docker.getNetwork(name));
+      await connectProxy(docker.getNetwork(name), EGRESS_PROXY_LABEL, [new URL(EGRESS_PROXY).hostname]);
+      await connectProxy(docker.getNetwork(name), PREVIEW_PROXY_LABEL, []);
       const { id: ref } = await docker.createContainer({
         name,
         Image: SANDBOX_IMAGE,
@@ -230,7 +232,7 @@ export function createDockerProvider({
     },
 
     async start(sessionId) {
-      // Vite refuses host names that it does not know. The preview proxy will use this one.
+      // Vite refuses host names that it does not know. The preview proxy uses this one.
       const Env = [`__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${nameOf(sessionId)}`];
       const exec = await containerOf(sessionId).exec({ Cmd: ["sh", "-c", START], Env });
       await exec.start({ Detach: true });
