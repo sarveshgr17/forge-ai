@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { type IncomingHttpHeaders, request } from "node:http";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { previewTicketResponseSchema } from "../packages/shared/src/index.ts";
 import { services } from "../tests/infra/config.ts";
-import { previewPort, resourcesOf, routeOf, signUp } from "./stack.ts";
+import { askPreview, cookieOf, previewPort, resourcesOf, routeOf, signUp } from "./stack.ts";
 
 const redis = new Redis(services.redisUrl);
 const db = new pg.Client({ connectionString: services.databaseUrl });
@@ -18,25 +17,6 @@ afterAll(async () => {
   redis.disconnect();
   await db.end();
 });
-
-interface Answer { status: number; headers: IncomingHttpHeaders; body: string }
-
-/** Not `fetch`, which cannot set `Host`, and not every system resolves *.localhost. */
-const get = (url: string, headers: Record<string, string> = {}): Promise<Answer> =>
-  new Promise((resolve, reject) => {
-    const { host, pathname, search } = new URL(url);
-    const options = {
-      host: "127.0.0.1", port: previewPort, path: pathname + search, headers: { host, ...headers }, agent: false,
-    };
-    request(options, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => (body += chunk));
-      response.on("end", () => {
-        resolve({ status: response.statusCode ?? 0, headers: response.headers, body });
-      });
-    }).on("error", reject).end();
-  });
 
 const messagesOf = (ws: WebSocket) => {
   const messages: string[] = [];
@@ -59,17 +39,17 @@ it("opens a private preview with a ticket, reloads it on an edit, and keeps it a
   const ticket = previewTicketResponseSchema.parse(await (await user.call("POST", ticketPath)).json());
   const { origin, host } = new URL(ticket.url);
   expect(host).toBe(`${slug}.preview.localhost:${String(previewPort)}`);
-  expect((await get(`${origin}/`)).status).toBe(401);
+  expect((await askPreview(`${origin}/`)).status).toBe(401);
 
   // As if the sandbox had been idle for 29 minutes.
   const soon = `UPDATE "SandboxSession" SET "expiresAt" = now() + interval '1 minute' WHERE "id" = $1`;
   await db.query(soon, [sessionId]);
 
-  const opened = await get(ticket.url);
+  const opened = await askPreview(ticket.url);
   expect(opened.status).toBe(303);
-  expect((await get(ticket.url)).status).toBe(401);
-  const cookie = opened.headers["set-cookie"]?.[0]?.split(";", 1)[0] ?? "";
-  const page = await get(`${origin}/`, { cookie });
+  expect((await askPreview(ticket.url)).status).toBe(401);
+  const cookie = cookieOf(opened);
+  const page = await askPreview(`${origin}/`, { headers: { cookie } });
   expect(page).toMatchObject({ status: 200 });
   expect(page.body).toContain('<div id="root">');
 
@@ -82,7 +62,7 @@ it("opens a private preview with a ticket, reloads it on an edit, and keeps it a
   }, WAIT);
 
   // Vite's client connects with a token that is in its script.
-  const client = await get(`${origin}/@vite/client`, { cookie });
+  const client = await askPreview(`${origin}/@vite/client`, { headers: { cookie } });
   const token = /wsToken = "([^"]+)"/.exec(client.body)?.[1] ?? "";
   expect(token).not.toBe("");
   const connect = (headers: Record<string, string>) =>
@@ -97,16 +77,16 @@ it("opens a private preview with a ticket, reloads it on an edit, and keeps it a
   const messages = messagesOf(ws);
   await once(ws, "open");
   await vi.waitFor(() => { expect(messages.join()).toContain('"connected"'); }, WAIT);
-  await get(`${origin}/src/App.tsx`, { cookie }); // Vite reports changes to what it has served
+  await askPreview(`${origin}/src/App.tsx`, { headers: { cookie } }); // Vite reports changes to what it has served
   const marker = randomUUID();
   await user.saveFile(project.id, "src/App.tsx", `export default () => <p>${marker}</p>;\n`);
   await vi.waitFor(() => { expect(messages.join()).toMatch(/"(?:update|full-reload)"/); }, WAIT);
-  expect((await get(`${origin}/src/App.tsx`, { cookie })).body).toContain(marker);
+  expect((await askPreview(`${origin}/src/App.tsx`, { headers: { cookie } })).body).toContain(marker);
 
   // The preview ends with its sandbox, for whoever still has it open.
   const closed = once(ws, "close");
   await user.call("DELETE", `/api/projects/${project.id}`);
   await closed;
   await vi.waitFor(async () => { expect(await resourcesOf(sessionId)).toEqual([]); }, WAIT);
-  expect((await get(`${origin}/`, { cookie })).status).toBe(404);
+  expect((await askPreview(`${origin}/`, { headers: { cookie } })).status).toBe(404);
 });

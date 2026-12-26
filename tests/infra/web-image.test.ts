@@ -132,8 +132,24 @@ it("leaves unsafe paths as they are, so that the API can refuse them", async () 
 });
 
 it("does not lead to anything but /api", async () => {
-  for (const path of ["/metrics", "/ready", "/internal/sandboxes/reconcile", "/api/../metrics", "/api/%2e%2e/metrics"]) {
+  for (const path of ["/metrics", "/ready", "/internal/sandboxes/reconcile"]) {
     expect((await send(path)).body, path).toContain('<div id="root">');
+  }
+});
+
+it("refuses unsafe paths that lead out of /api, instead of answering with the app", async () => {
+  const paths = [
+    "/api/../metrics", "/api/%2e%2e/metrics", "/api/..%2fmetrics", "/api/%2E%2E%2Finternal", "/x/./y", "/x/..",
+    "/%0e", "/x%00", "/x%5cy", "/x\\y", "/%252e%252e/x", "/assets/../index.html", "/assets/%2e%2e/index.html",
+  ];
+  for (const path of paths) {
+    const answer = await send(path);
+    expect(answer.status, path).toBe(400);
+    expect(answer.body, path).not.toContain('<div id="root">');
+  }
+  // Dots that are part of a name, or behind the path, are harmless.
+  for (const path of ["/x..y", "/...", "/projects/1?next=/../%2e%2e"]) {
+    expect((await send(path)).status, path).toBe(200);
   }
 });
 

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { type Browser, chromium } from "playwright";
-import { vi } from "vitest";
-import { docker } from "./stack.ts";
+import { type Browser, type BrowserContext, chromium, type Page } from "playwright";
+import { expect, onTestFinished, vi } from "vitest";
+import { docker, webOrigin } from "./stack.ts";
 
 // Through `playwright`, because pnpm does not let us see its own dependency.
 const require = createRequire(createRequire(import.meta.url).resolve("playwright"));
@@ -12,13 +12,13 @@ const { version } = require(join(core, "package.json")) as { version: string };
 const IMAGE = `mcr.microsoft.com/playwright:v${version}-noble`;
 
 /** The names that a user's browser finds on this machine, by the containers that serve them. */
-const HOSTS = "MAP *.preview.localhost preview-proxy:3002, MAP localhost web:8080";
+const hosts = (web: string) => `MAP *.preview.localhost preview-proxy:3002, MAP localhost ${web}`;
 
 /** Runs in the container. The host's Playwright then drives the browser over a WebSocket. */
-const serve = (wsPath: string) => `
+const serve = (wsPath: string, web: string) => `
   require("/playwright").chromium.launchServer({
     host: "0.0.0.0", port: 3000, wsPath: ${JSON.stringify(wsPath)},
-    args: [${JSON.stringify(`--host-resolver-rules=${HOSTS}`)}],
+    args: [${JSON.stringify(`--host-resolver-rules=${hosts(web)}`)}],
   }).then(() => console.log("ready"));`;
 
 async function pullImage(): Promise<void> {
@@ -32,13 +32,14 @@ async function pullImage(): Promise<void> {
 /**
  * Chromium in Playwright's own image, because it needs system libraries that not every machine
  * has. It is on the network of the Compose services, which it sees under their public names.
+ * `web` is the Nginx that it finds at the web app's address.
  */
-export async function openBrowser(): Promise<{ browser: Browser; close: () => Promise<void> }> {
+export async function openBrowser(web = "web:8080"): Promise<{ browser: Browser; close: () => Promise<void> }> {
   await pullImage();
   const wsPath = `/${randomUUID()}`;
   const container = await docker.createContainer({
     Image: IMAGE,
-    Cmd: ["node", "-e", serve(wsPath)],
+    Cmd: ["node", "-e", serve(wsPath, web)],
     User: "pwuser",
     ExposedPorts: { "3000/tcp": {} },
     HostConfig: {
@@ -70,4 +71,26 @@ export async function openBrowser(): Promise<{ browser: Browser; close: () => Pr
     await remove();
     throw error;
   }
+}
+
+/** A browser of its own, which fails the test if a page has crashed. */
+export async function openContext(browser: Browser): Promise<BrowserContext> {
+  const context = await browser.newContext({ baseURL: webOrigin, viewport: { width: 1400, height: 900 } });
+  context.setDefaultTimeout(15_000);
+  const errors: Error[] = [];
+  context.on("weberror", (error) => { errors.push(error.error()); });
+  onTestFinished(async () => {
+    await context.close();
+    expect(errors).toEqual([]);
+  });
+  return context;
+}
+
+export const lines = (page: Page) => page.locator(".monaco-editor .view-lines");
+
+/** Replaces what is in Monaco by typing, as a user would. */
+export async function typeCode(page: Page, text: string): Promise<void> {
+  await lines(page).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText(text);
 }

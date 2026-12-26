@@ -451,3 +451,15 @@ Completes D67. Nginx adds the address that it sees to the header, and the API ta
 Actions are pinned to commits.
 
 **Why:** Tags can be moved, and those of Trivy's own action once were. Debian lists many vulnerabilities that nobody can fix yet, which would make CI fail for good.
+
+## D86: Nginx refuses unsafe paths that do not lead to the API
+
+Such a path gets 400 by the same rule as the API's own guard (D23). Paths under `/api` still arrive as they were sent, and the API refuses them.
+
+**Why:** Nginx tidies up a path before it picks a location, so `/api/../metrics` led to the web app's page with status 200. Nothing leaked, but a scan or a test could not tell that from a success.
+
+## D87: The end-to-end tests that need the AI start a second API, whose model is a stand-in
+
+It has its own Nginx, and shares the images, database, queues and runner of Compose. The E2E files run one after another. If Docker does not open the host port of that Nginx, though it answers inside its container, another one is started, three at most.
+
+**Why:** `docker compose up` stays all that the tests need, and they cannot spend money, whatever key is in `.env`. The tests also know this API's signing key, which forging tokens properly takes, and can kill it. `resilience.e2e.ts` kills the runner that all files use, so they cannot run side by side. Docker Desktop once left such a port closed for a minute. Waiting longer would not have helped, and trying again whatever the reason would hide an Nginx that is broken.

@@ -1,14 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { Redis } from "ioredis";
 import pg from "pg";
-import type { Browser, BrowserContext, Page } from "playwright";
-import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { Browser, Page } from "playwright";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { services } from "../tests/infra/config.ts";
-import { openBrowser } from "./browser.ts";
-import { signUp, webOrigin } from "./stack.ts";
+import { lines, openBrowser, openContext, typeCode } from "./browser.ts";
+import { signUp, type User } from "./stack.ts";
 
 const db = new pg.Client({ connectionString: services.databaseUrl });
-const redis = new Redis(services.redisUrl);
 const WAIT = { timeout: 30_000, interval: 250 };
 let browser: Browser;
 let close: () => Promise<void>;
@@ -19,44 +17,16 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await close();
-  redis.disconnect();
   await db.end();
 });
-// All of these pages share one address, and so the 10 refreshes a minute that it may make.
-beforeEach(async () => {
-  const counts = await redis.keys("forge:rate-limit:POST/api/auth/*");
-  if (counts.length > 0) await redis.del(counts);
-});
 
-type User = Awaited<ReturnType<typeof signUp>>;
-
-/** A browser of its own, which fails the test if a page has crashed. */
-async function newContext(): Promise<BrowserContext> {
-  const context = await browser.newContext({ baseURL: webOrigin, viewport: { width: 1400, height: 900 } });
-  context.setDefaultTimeout(15_000);
-  const errors: Error[] = [];
-  context.on("weberror", (error) => { errors.push(error.error()); });
-  onTestFinished(async () => {
-    await context.close();
-    expect(errors).toEqual([]);
-  });
-  return context;
-}
+const newContext = () => openContext(browser);
 
 async function signIn(page: Page, { email, password }: User, path = "/"): Promise<void> {
   await page.goto(path);
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
-}
-
-const lines = (page: Page) => page.locator(".monaco-editor .view-lines");
-
-/** Replaces what is in Monaco by typing, as a user would. */
-async function typeCode(page: Page, text: string): Promise<void> {
-  await lines(page).click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.insertText(text);
 }
 
 const contentOf = async (user: User, projectId: string, path = "src/App.tsx") => {

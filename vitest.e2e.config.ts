@@ -10,6 +10,8 @@ export default defineConfig({
     name: "e2e",
     include: ["e2e/**/*.e2e.ts"],
     globalSetup: ["e2e/setup.ts"],
+    setupFiles: ["e2e/limits.ts"],
+    fileParallelism: false, // resilience.e2e.ts kills the runner that they all use
     testTimeout: 180_000,
     hookTimeout: 180_000,
   },

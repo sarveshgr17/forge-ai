@@ -4,7 +4,7 @@ import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { services } from "../tests/infra/config.ts";
-import { docker, getFrom, resourcesOf, routeOf, signUp } from "./stack.ts";
+import { getFrom, resourcesOf, routeOf, serviceContainer, signUp } from "./stack.ts";
 
 const redis = new Redis(services.redisUrl, { maxRetriesPerRequest: null });
 const db = new pg.Client({ connectionString: services.databaseUrl });
@@ -97,12 +97,7 @@ it("deleting a project removes its sandbox and its route", async () => {
 });
 
 it("the runner has no credentials for the database or storage, and no Docker socket", async () => {
-  const find = async (service: string) => {
-    const label = ["com.docker.compose.project=forge-ai", `com.docker.compose.service=${service}`];
-    const [container] = await docker.listContainers({ filters: { label } });
-    if (!container) throw new Error(`${service} is not running`);
-    return docker.getContainer(container.Id).inspect();
-  };
+  const find = async (service: string) => (await serviceContainer(service)).info;
   const runner = await find("runner");
   expect(runner.Config.Env.join("\n")).not.toMatch(/DATABASE|POSTGRES|S3_|JWT|GOOGLE/);
   expect(runner.Mounts).toEqual([]);
@@ -123,10 +118,7 @@ it("the runner has no credentials for the database or storage, and no Docker soc
 });
 
 it("the Docker API that the runner sees refuses anything but sandboxes", async () => {
-  const [runner] = await docker.listContainers({
-    filters: { label: ["com.docker.compose.project=forge-ai", "com.docker.compose.service=runner"] },
-  });
-  if (!runner) throw new Error("The runner is not running");
+  const { container: runner } = await serviceContainer("runner");
   const script = `
     const url = "http://docker-socket-proxy:2375/v1.48";
     const create = (body) => ({ method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
@@ -139,7 +131,7 @@ it("the Docker API that the runner sees refuses anything but sandboxes", async (
     ];
     Promise.all(requests.map(([path, init]) => fetch(url + path, init).then((r) => r.status)))
       .then((all) => fetch(url + "/containers/json").then((r) => console.log(JSON.stringify([...all, r.status]))));`;
-  const exec = await docker.getContainer(runner.Id).exec({
+  const exec = await runner.exec({
     Cmd: ["node", "-e", script],
     AttachStdout: true,
     Tty: true,
