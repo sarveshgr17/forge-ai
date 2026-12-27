@@ -1,27 +1,36 @@
+import { cva, type VariantProps } from "class-variance-authority";
 import { type ComponentPropsWithoutRef, forwardRef } from "react";
+import { cn } from "../../lib/cn.ts";
 
-const LOOKS = {
-  primary: "bg-brand-600 text-white hover:bg-brand-700",
-  secondary: "border border-line bg-white text-ink-900 hover:bg-brand-50",
-  quiet: "text-ink-700 hover:bg-brand-50 hover:text-ink-900",
-  danger: "bg-danger-600 text-white hover:brightness-90",
-};
+/** For links too: `<Link className={buttonLook({ look: "outline" })}>`. */
+export const buttonLook = cva(
+  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-medium whitespace-nowrap outline-none select-none transition-[background-color,border-color,color,box-shadow,opacity,scale] duration-150 focus-visible:ring-2 focus-visible:ring-accent/50 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0",
+  {
+    variants: {
+      look: {
+        primary: "bg-inverse text-fg-inverse shadow-button hover:bg-inverse/85",
+        outline: "border border-line bg-surface text-fg-heading shadow-surface hover:border-line-strong hover:bg-well",
+        quiet: "text-fg-2 hover:bg-fg/[0.06] hover:text-fg data-[state=open]:bg-fg/[0.06]",
+        danger: "bg-danger text-white shadow-button hover:bg-danger/90",
+      },
+      size: {
+        sm: "h-8 px-3.5 text-[13px]",
+        md: "h-9 px-4 text-sm",
+        lg: "h-11 px-6 text-[15px]",
+        icon: "size-8",
+        "icon-sm": "size-7",
+      },
+    },
+    defaultVariants: { look: "outline", size: "md" },
+  },
+);
 
-export interface ButtonProps extends ComponentPropsWithoutRef<"button"> {
-  look?: keyof typeof LOOKS;
-}
+export interface ButtonProps extends ComponentPropsWithoutRef<"button">, VariantProps<typeof buttonLook> {}
 
 /** Forwards its ref, which Radix needs to place menus and to return the focus. */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { look = "secondary", type = "button", className = "", ...props },
+  { look, size, type = "button", className, ...props },
   ref,
 ) {
-  return (
-    <button
-      ref={ref}
-      type={type}
-      className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${LOOKS[look]} ${className}`}
-      {...props}
-    />
-  );
+  return <button ref={ref} type={type} className={cn(buttonLook({ look, size }), className)} {...props} />;
 });

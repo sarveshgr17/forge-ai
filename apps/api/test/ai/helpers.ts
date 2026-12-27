@@ -35,21 +35,21 @@ export function parseEvents(body: string): ChatEvent[] {
 }
 
 /** Runs a whole turn, and returns its events. */
-export async function chat(actor: Actor, projectId: string, message = "Hi"): Promise<ChatEvent[]> {
-  const response = await actor.send("POST", chatUrl(projectId), { message });
+export async function chat(actor: Actor, projectId: string, message = "Hi", think = false): Promise<ChatEvent[]> {
+  const response = await actor.send("POST", chatUrl(projectId), { message, ...(think && { think }) });
   if (response.statusCode !== 200) throw new Error(`Not started: ${response.body}`);
   return parseEvents(response.body);
 }
 
 /** Starts a turn over a real connection, which a test can drop midway. */
-export async function openChat({ app, ada, project }: Workspace, message = "Hi") {
+export async function openChat({ app, ada, project }: Workspace, message = "Hi", think = false) {
   if (!app.server.listening) await app.listen({ port: 0, host: "127.0.0.1" });
   const { port } = app.server.address() as AddressInfo;
   const connection = new AbortController();
   const response = await fetch(`http://127.0.0.1:${String(port)}${chatUrl(project.id)}`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: ada.authorization },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, think }),
     signal: connection.signal,
   });
   let received = "";

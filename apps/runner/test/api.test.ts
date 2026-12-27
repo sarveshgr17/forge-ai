@@ -76,3 +76,19 @@ it("a session that is over has no changes", async () => {
   });
   expect(await api.changes(randomUUID())).toBeUndefined();
 });
+
+it("downloads the files of a check, and has none if it is over", async () => {
+  const { api, url } = await serve((request, response) => {
+    if (request.url === "/blob") return response.end("hi");
+    if (request.url === `/internal/checks/${open}/files`) {
+      const files = [{ path: "a.txt", sha256: sha256("hi"), sizeBytes: 2, url: `${url}/blob` }];
+      return response.end(JSON.stringify({ files }));
+    }
+    response.statusCode = 404;
+    return response.end("{}");
+  });
+  const open = randomUUID();
+  expect(await api.checkFiles(open)).toEqual({ files: [{ path: "a.txt", content: Buffer.from("hi") }], deleted: [] });
+  expect(await api.checkFiles(randomUUID())).toBeUndefined();
+  await api.reportCheck(randomUUID(), { status: "passed" }); // nobody waits, which is no error
+});

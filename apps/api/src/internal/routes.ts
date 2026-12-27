@@ -1,15 +1,18 @@
 import {
+  checkResultSchema,
   DomainError,
   reconcileSchema,
   reportStatusSchema,
   reportSyncedSchema,
 } from "@forge/shared";
 import type { FastifyInstance } from "fastify";
+import type { Checks } from "../modules/projects/checks.ts";
 import type { Sandboxes } from "../modules/projects/sandboxes.ts";
 import { isId } from "../plugins/project-access.ts";
 
 const SANDBOXES = "/internal/sandboxes";
 const SANDBOX = `${SANDBOXES}/:sessionId`;
+const CHECK = "/internal/checks/:checkId";
 
 interface SandboxParams {
   Params: { sessionId: string };
@@ -20,11 +23,23 @@ function sessionIdOf({ sessionId }: SandboxParams["Params"]): string {
   return sessionId;
 }
 
+interface CheckParams {
+  Params: { checkId: string };
+}
+
+function checkIdOf({ checkId }: CheckParams["Params"]): string {
+  if (!isId(checkId)) throw new DomainError("NOT_FOUND", "Check not found");
+  return checkId;
+}
+
 /**
  * `server.ts` has checked the caller: the runner, or the preview proxy where a route says so.
  * There is no user here.
  */
-export function registerInternalRoutes(internal: FastifyInstance, sandboxes: Sandboxes): void {
+export function registerInternalRoutes(
+  internal: FastifyInstance,
+  { sandboxes, checks }: { sandboxes: Sandboxes; checks: Checks },
+): void {
   internal.post<SandboxParams>(`${SANDBOX}/status`, (request) =>
     sandboxes.report(sessionIdOf(request.params), reportStatusSchema.parse(request.body)),
   );
@@ -60,6 +75,14 @@ export function registerInternalRoutes(internal: FastifyInstance, sandboxes: San
 
   internal.post(`${SANDBOXES}/reconcile`, async (request) => {
     const { sessionIds } = reconcileSchema.parse(request.body);
-    return { over: await sandboxes.reconcile(sessionIds) };
+    // Checks have sandboxes too, but no session.
+    return { over: await checks.without(await sandboxes.reconcile(sessionIds)) };
+  });
+
+  internal.get<CheckParams>(`${CHECK}/files`, (request) => checks.files(checkIdOf(request.params)));
+
+  internal.post<CheckParams>(`${CHECK}/result`, async (request, reply) => {
+    await checks.report(checkIdOf(request.params), checkResultSchema.parse(request.body));
+    return reply.code(204).send();
   });
 }

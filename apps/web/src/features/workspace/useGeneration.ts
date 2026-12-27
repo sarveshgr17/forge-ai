@@ -10,14 +10,39 @@ export interface ToolCall {
   id: string;
   name: AiToolName;
   status: "started" | "completed" | "failed";
+  /** Missing until the model has said which, and from older servers. */
+  paths?: string[] | undefined;
 }
+
+export type Check = Extract<ChatEvent, { event: "check" }>["data"]["status"];
+
+/** One call to the model, and the tools that it used. */
+export interface TurnStep {
+  step: number;
+  /** A summary, which is never saved (D92). Empty if there is none. */
+  thinking: string;
+  toolCalls: ToolCall[];
+  /** Whether the app could be built after this step, if that was checked. */
+  check?: Check | undefined;
+}
+
+/** How a turn ended. It is unknown if the connection broke, as the server may have committed. */
+export type Outcome =
+  | { type: "committed"; version?: number | undefined }
+  | { type: "unchanged" | "stopped" | "failed" | "unknown" };
 
 /** A turn that was started here, until the saved one has been loaded. */
 export interface LiveTurn {
   message: string;
+  isThink: boolean;
   reply: string;
-  toolCalls: ToolCall[];
-  isStopped: boolean;
+  steps: TurnStep[];
+  /** Whether that is the last thing that it was seen to do. */
+  isThinking: boolean;
+  outcome?: Outcome | undefined;
+  /** What it cost, once it is over. */
+  tokens?: number | undefined;
+  wasCutShort?: boolean | undefined;
   /** The last message before this turn. Later ones can be its saved form. */
   afterSeq: number;
 }
@@ -34,7 +59,7 @@ interface State {
 }
 
 type Action =
-  | { type: "start"; message: string }
+  | { type: "start"; message: string; isThink: boolean }
   | { type: "accepted"; afterSeq: number }
   | { type: "refused"; error: string | undefined }
   | { type: "event"; event: ChatEvent }
@@ -42,46 +67,73 @@ type Action =
 
 const IDLE: State = { isRunning: false, turn: undefined, staged: {}, error: undefined };
 
-function withTool(calls: ToolCall[], { toolCallId: id, name, status }: { toolCallId: string; name: AiToolName; status: ToolCall["status"] }): ToolCall[] {
-  const call = { id, name, status };
-  return calls.some((one) => one.id === id)
-    ? calls.map((one) => (one.id === id ? call : one))
-    : [...calls, call];
+/** Changes a step, which is new if there is none of that number. Without one it is the latest. */
+function withStep(steps: TurnStep[], number: number | undefined, change: (step: TurnStep) => TurnStep): TurnStep[] {
+  const step = number ?? steps.at(-1)?.step ?? 1;
+  return steps.some((one) => one.step === step)
+    ? steps.map((one) => (one.step === step ? change(one) : one))
+    : [...steps, change({ step, thinking: "", toolCalls: [] })];
+}
+
+type ToolData = Extract<ChatEvent, { event: "tool" }>["data"];
+
+function withTool(steps: TurnStep[], { toolCallId: id, name, status, paths, step: number }: ToolData): TurnStep[] {
+  const known = steps.find(({ toolCalls }) => toolCalls.some((one) => one.id === id));
+  return withStep(steps, known?.step ?? number, (step) => ({
+    ...step,
+    toolCalls: known
+      ? step.toolCalls.map((one) => (one.id === id ? { id, name, status, paths: paths ?? one.paths } : one))
+      : [...step.toolCalls, { id, name, status, paths }],
+  }));
 }
 
 function applyEvent(state: State, { event, data }: ChatEvent): State {
-  const { turn } = state;
-  if (!turn) return state;
+  if (!state.turn) return state;
+  const turn = { ...state.turn, isThinking: event === "reasoning" };
   switch (event) {
     case "message": return { ...state, turn: { ...turn, reply: turn.reply + data.delta } };
-    case "tool": return { ...state, turn: { ...turn, toolCalls: withTool(turn.toolCalls, data) } };
+    case "reasoning": {
+      const add = (step: TurnStep) => ({ ...step, thinking: step.thinking + data.delta });
+      return { ...state, turn: { ...turn, steps: withStep(turn.steps, data.step, add) } };
+    }
+    case "tool": return { ...state, turn: { ...turn, steps: withTool(turn.steps, data) } };
+    case "check": {
+      const set = (step: TurnStep) => ({ ...step, check: data.status });
+      return { ...state, turn: { ...turn, steps: withStep(turn.steps, data.step, set) } };
+    }
+    case "usage": return { ...state, turn: { ...turn, tokens: data.tokens, wasCutShort: data.wasCutShort } };
     case "file": {
       const content = data.action === "write" ? data.content : null;
-      return { ...state, staged: { ...state.staged, [data.path]: content } };
+      return { ...state, turn, staged: { ...state.staged, [data.path]: content } };
     }
-    case "snapshot": return { ...state, staged: {} }; // they are in the head now
-    case "error": return { ...state, staged: {}, error: data.message };
+    case "snapshot": // the files are in the head now
+      return { ...state, staged: {}, turn: { ...turn, outcome: { type: "committed", version: data.version } } };
+    case "error":
+      return { ...state, staged: {}, turn: { ...turn, outcome: { type: "failed" } }, error: data.message };
   }
 }
 
 function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "start": {
-      const { message } = action;
-      const turn = { message, reply: "", toolCalls: [], isStopped: false, afterSeq: Infinity };
+      const { message, isThink } = action;
+      const turn = { message, isThink, reply: "", steps: [], isThinking: false, afterSeq: Infinity };
       return { ...IDLE, isRunning: true, turn };
     }
     case "accepted":
       return { ...state, turn: state.turn && { ...state.turn, afterSeq: action.afterSeq } };
     case "refused": return { ...IDLE, error: action.error };
     case "event": return applyEvent(state, action.event);
-    case "end":
+    case "end": {
+      const type = action.isStopped ? "stopped" : action.error === undefined ? "unchanged" : "unknown";
       return {
         isRunning: false,
-        turn: state.turn && { ...state.turn, isStopped: action.isStopped },
+        // What the server said comes first.
+        turn: state.turn && { ...state.turn, isThinking: false, outcome: state.turn.outcome ?? { type } },
         staged: {},
         error: state.error ?? action.error,
       };
+    }
   }
 }
 
@@ -89,7 +141,7 @@ export type MessagePages = InfiniteData<ChatMessage[], number | undefined>;
 
 export interface Generation extends State {
   /** Resolves when the turn is over: to false if it was refused, so nothing was sent. */
-  send: (message: string) => Promise<boolean>;
+  send: (message: string, isThink: boolean) => Promise<boolean>;
   stop: () => void;
 }
 
@@ -102,7 +154,7 @@ export function useGeneration(projectId: string): Generation {
   const running = useRef<AbortController>(undefined);
   useEffect(() => () => { running.current?.abort(); }, []);
 
-  const send = useCallback(async (message: string) => {
+  const send = useCallback(async (message: string, isThink: boolean) => {
     if (running.current) return false;
     const controller = new AbortController();
     const { signal } = controller;
@@ -111,10 +163,11 @@ export function useGeneration(projectId: string): Generation {
     const written = new Map<string, string>();
     let isAccepted = false;
     let error: string | undefined;
-    dispatch({ type: "start", message });
+    dispatch({ type: "start", message, isThink });
     try {
       const url = `/api/projects/${projectId}/chat/stream`;
-      const events = await api.stream(url, chatEventSchema, { method: "POST", body: { message }, signal });
+      const body = { message, ...(isThink && { think: true }) };
+      const events = await api.stream(url, chatEventSchema, { method: "POST", body, signal });
       isAccepted = true;
       // The server has saved every earlier turn by now, also one that was stopped here.
       await queryClient.invalidateQueries({ queryKey });

@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { aiToolNameSchema, type ChatEvent, DomainError, type Snapshot } from "@forge/shared";
+import {
+  aiToolNameSchema,
+  type ChatEvent,
+  type CheckResult,
+  DomainError,
+  type FileEntry,
+  MAX_THINK_STEPS,
+  MAX_TURN_STEPS,
+  type Snapshot,
+} from "@forge/shared";
 import { inSpan, type Span } from "@forge/telemetry";
 import { isStepCount, type ModelMessage, streamText } from "ai";
 import type { FastifyBaseLogger } from "fastify";
@@ -12,27 +21,36 @@ import type { BlobStore } from "../../lib/s3.ts";
 import { type EventWriter, openEventStream } from "../../lib/sse.ts";
 import type { Metrics } from "../../telemetry.ts";
 import { extendReservation, quotaExceeded, reserveTokens, settleTokens, type TokenUsage } from "../billing/quota.ts";
+import type { Checks } from "../projects/checks.ts";
 import { lockProject } from "../projects/lock.ts";
 import { commitSnapshot } from "../snapshots/commit.ts";
 import { getHead } from "../snapshots/service.ts";
 import { type Changeset, createChangeset } from "./changeset.ts";
-import { buildHistory, loadTurns, type ToolCallRecord } from "./context.ts";
+import { buildHistory, type CheckRecord, loadTurns, type ToolCallRecord, type TurnRecord } from "./context.ts";
 import { acquireGenerationLock, type GenerationLock } from "./lock.ts";
-import { createMeter, MAX_OUTPUT_TOKENS, type Meter } from "./meter.ts";
-import type { ChatModel } from "./model.ts";
-import { buildInstructions } from "./prompt.ts";
+import { createMeter, MAX_OUTPUT_TOKENS, MAX_THINK_TOKENS, type Meter } from "./meter.ts";
+import { type ChatModel, PROVIDER_OPTIONS } from "./model.ts";
+import { buildInstructions, fixRequest } from "./prompt.ts";
 import { createTools } from "./tools.ts";
 
-const MAX_STEPS = 10;
 /** What counts as the model's first token. */
 const FIRST_PARTS = new Set(["text-delta", "reasoning-delta", "tool-input-start", "tool-input-delta", "tool-call"]);
 /** Shorter than a reservation lives. */
 const TURN_TIMEOUT_MS = 10 * 60_000;
+/** What a check leaves of that for saving the turn. */
+const SAVE_MS = 30_000;
+
+/** How often a turn that thinks may try to repair a build. */
+const MAX_FIXES = 2;
+/** No fix starts after this, and none goes on after the other, so that the work is not lost. */
+const LAST_FIX_MS = 6 * 60_000;
+const END_FIX_MS = 8 * 60_000;
 
 interface Stores {
   prisma: PrismaClient;
   redis: Redis;
   blobs: BlobStore;
+  checks: Checks;
   metrics: Metrics;
 }
 
@@ -40,6 +58,8 @@ interface TurnRequest {
   projectId: string;
   userId: string;
   message: string;
+  /** Think harder, and have the app built before it is saved. */
+  think: boolean;
   model: ChatModel;
   /** Aborted when the client goes away. A DomainError as the reason means a failure of ours. */
   controller: AbortController;
@@ -59,10 +79,21 @@ interface Turn extends TurnRequest {
   /** The reply so far. */
   reply: string;
   toolCalls: ToolCallRecord[];
+  checks: CheckRecord[];
+  /** Steps so far, fixes included. */
+  steps: number;
+  hasStarted: boolean;
+  wasCutShort: boolean;
 }
 
 /** Thrown inside a turn when the client is gone. */
 class ClientGone extends Error {}
+
+const elapsed = ({ startedAt }: Turn) => performance.now() - startedAt;
+const maxSteps = ({ think }: Turn) => (think ? MAX_THINK_STEPS : MAX_TURN_STEPS);
+const sum = ({ promptTokens, completionTokens, thinkingTokens }: TokenUsage) =>
+  promptTokens + completionTokens + thinkingTokens;
+const treeOf = (files: FileEntry[]) => JSON.stringify(files.map(({ path, sha256 }) => [path, sha256]).sort());
 
 /** Removes the two things that a Postgres text cannot hold. */
 const storable = (text: string) => text.toWellFormed().replaceAll("\0", "");
@@ -88,7 +119,7 @@ export interface ChatService {
   close: () => Promise<void>;
 }
 
-export function createChatService({ prisma, redis, blobs, metrics }: Stores): ChatService {
+export function createChatService({ prisma, redis, blobs, checks, metrics }: Stores, checkTimeoutMs: number): ChatService {
   const active = new Map<AbortController, Promise<void>>();
   let isClosing = false;
   const stop = (controller: AbortController) => {
@@ -101,7 +132,7 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
     lock: GenerationLock,
     startedAt: number,
   ): Promise<Turn> {
-    const { projectId, userId, message, model, controller } = request;
+    const { projectId, userId, message, think, model, controller } = request;
     // Waits for an edit that was being committed when the lock was taken. Later ones see the
     // lock and are refused, so the head read next stays the head until this turn is over.
     await prisma.$transaction((tx) => lockProject(tx, projectId));
@@ -109,12 +140,12 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
       getHead(prisma, projectId),
       loadTurns(prisma, projectId),
     ]);
-    const instructions = buildInstructions(head.files);
+    const instructions = buildInstructions(head.files, think);
     const messages: ModelMessage[] = [...buildHistory(turns), { role: "user", content: message }];
     const meter = createMeter(instructions + JSON.stringify(messages));
     const turnId = randomUUID();
     const tokens = meter.tokensWithNextStep();
-    await reserveTokens(prisma, { userId, projectId, turnId, model: model.modelId, tokens });
+    await reserveTokens(prisma, { userId, projectId, turnId, model: model.modelId, tokens, isThink: think });
     return {
       ...request,
       turnId,
@@ -128,17 +159,64 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
       events: openEventStream(controller.signal),
       reply: "",
       toolCalls: [],
+      checks: [],
+      steps: 0,
+      hasStarted: false,
+      wasCutShort: false,
     };
   }
 
-  /** Runs the model to the end of the turn. Throws if it does not get there. */
-  async function generate(turn: Turn, span: Span): Promise<void> {
-    const { meter, events, userId, turnId, log } = turn;
+  /** Whether the turn may take one more step. Reserves the tokens for it. */
+  async function mayGoOn(turn: Turn): Promise<"yes" | "cut short" | "quota"> {
+    const { userId, turnId } = turn;
+    const tokens = turn.meter.tokensWithNextStep();
+    if (turn.think && tokens > MAX_THINK_TOKENS) return "cut short";
+    return (await extendReservation(prisma, { userId, turnId, tokens })) ? "yes" : "quota";
+  }
+
+  /** Runs the model until the turn is done, and then builds and repairs the app if it thinks. */
+  async function work(turn: Turn, span: Span): Promise<void> {
+    await generate(turn, span, false);
+    if (!turn.think) return;
+    let checked: string | undefined;
+    for (let fixes = 0; ; fixes++) {
+      const files = await turn.changeset.store();
+      if (!files || treeOf(files) === checked) return;
+      checked = treeOf(files);
+      const result = await check(turn, files);
+      if (result.status !== "failed" || fixes === MAX_FIXES) return;
+      if (turn.steps >= MAX_THINK_STEPS || elapsed(turn) > LAST_FIX_MS) return;
+      const content = fixRequest(result.output);
+      turn.meter.addPrompt(content);
+      if ((await mayGoOn(turn)) !== "yes") return; // the work is saved as it is
+      turn.messages.push({ role: "user", content });
+      await generate(turn, span, true);
+    }
+  }
+
+  async function check(turn: Turn, files: FileEntry[]): Promise<CheckResult> {
+    const { events, steps: step } = turn;
+    const { signal } = turn.controller;
+    await events.send({ event: "check", data: { status: "started", step } });
+    const timeoutMs = Math.min(checkTimeoutMs, TURN_TIMEOUT_MS - SAVE_MS - elapsed(turn));
+    const result = await checks.run(files, signal, timeoutMs);
+    signal.throwIfAborted();
+    const output = result.status === "failed" ? { output: result.output } : {};
+    turn.checks.push({ check: result.status, step, ...output });
+    await events.send({ event: "check", data: { status: result.status, step } });
+    return result;
+  }
+
+  /** Runs the model until it has nothing left to do. Throws if it does not get there. */
+  async function generate(turn: Turn, span: Span, isFix: boolean): Promise<void> {
+    const { meter, events, log } = turn;
     const { signal } = turn.controller;
     const quota = { isExhausted: false };
-    let hasStarted = false;
+    const stepsBefore = turn.steps;
     const result = streamText({
       model: turn.model,
+      providerOptions: PROVIDER_OPTIONS,
+      ...(turn.think && { reasoning: "high" }),
       instructions: turn.instructions,
       messages: turn.messages,
       tools: createTools(turn.changeset),
@@ -146,13 +224,17 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: signal,
       stopWhen: [
-        isStepCount(MAX_STEPS),
+        isStepCount(maxSteps(turn) - stepsBefore),
         // Asked only when the model wants to go on.
         async ({ steps }) => {
-          if (steps.length >= MAX_STEPS) return true;
-          const tokens = meter.tokensWithNextStep();
-          quota.isExhausted = !(await extendReservation(prisma, { userId, turnId, tokens }));
-          return quota.isExhausted;
+          if (stepsBefore + steps.length >= maxSteps(turn)) return true;
+          const isLate = isFix && elapsed(turn) > END_FIX_MS;
+          const answer = isLate ? "cut short" : await mayGoOn(turn);
+          if (answer === "yes") return false;
+          // A fix that has to stop is no reason to throw away what it was to repair.
+          if (answer === "quota" && !isFix) quota.isExhausted = true;
+          else turn.wasCutShort = true;
+          return true;
         },
       ],
       // The meter listens here and not to the stream below, which can lag behind the next step.
@@ -162,35 +244,60 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
       },
       onChunk: ({ chunk }) => {
         meter.onPart(chunk);
-        if (hasStarted || !FIRST_PARTS.has(chunk.type)) return;
-        hasStarted = true;
-        metrics.firstToken(turn.model.modelId, (performance.now() - turn.startedAt) / 1000);
+        if (turn.hasStarted || !FIRST_PARTS.has(chunk.type)) return;
+        turn.hasStarted = true;
+        metrics.firstToken(turn.model.modelId, elapsed(turn) / 1000);
         span.addEvent("first token");
       },
       onStepEnd: (step) => { meter.endStep(step); },
       onError: () => undefined, // handled below
     });
 
-    const started = new Set<string>();
-    const reportStart = async (toolCallId: string, toolName: string) => {
+    let step = stepsBefore;
+    let isDone = false;
+    /** Without paths while the model is still writing the arguments, and then again with them. */
+    const reportStart = async (toolCallId: string, toolName: string, paths?: string[]) => {
       const { data: name } = aiToolNameSchema.safeParse(toolName);
-      if (!name || started.has(toolCallId)) return;
-      started.add(toolCallId);
-      await events.send({ event: "tool", data: { toolCallId, name, status: "started" } });
+      if (!name) return;
+      const data = { toolCallId, name, status: "started" as const, step, ...(paths && { paths }) };
+      await events.send({ event: "tool", data });
     };
     const reportEnd = async (
-      { toolCallId, toolName, input }: { toolCallId: string; toolName: string; input: unknown },
+      { toolCallId, toolName }: { toolCallId: string; toolName: string },
       status: "completed" | "failed",
+      paths: string[],
     ) => {
       const { data: name } = aiToolNameSchema.safeParse(toolName);
       if (!name) return;
-      turn.toolCalls.push({ name, paths: pathsOf(input), status });
-      await events.send({ event: "tool", data: { toolCallId, name, status } });
+      turn.toolCalls.push({ name, paths, status, step });
+      await events.send({ event: "tool", data: { toolCallId, name, status, step, paths } });
     };
 
     let separator = "";
+    /** Blank text at the start of what the model thinks waits here, as there may be nothing else. */
+    let blank = "";
+    let hasThought = false;
     for await (const part of result.stream) {
       switch (part.type) {
+        case "start-step":
+          turn.steps = ++step;
+          blank = "";
+          hasThought = false;
+          break;
+        case "reasoning-start":
+          if (hasThought) blank = "\n\n";
+          break;
+        case "reasoning-delta": {
+          const delta = blank + storable(part.text);
+          if (delta.trim() === "") {
+            blank = delta;
+            break;
+          }
+          await events.send({ event: "reasoning", data: { delta: hasThought ? delta : delta.trimStart(), step } });
+          blank = "";
+          hasThought = true;
+          break;
+        }
         case "text-start":
           if (turn.reply !== "") separator = "\n\n";
           break;
@@ -206,27 +313,34 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
           await reportStart(part.id, part.toolName);
           break;
         case "tool-call":
-          await reportStart(part.toolCallId, part.toolName);
+          await reportStart(part.toolCallId, part.toolName, pathsOf(part.input));
           break;
-        case "tool-result":
+        case "tool-result": {
+          let paths = pathsOf(part.input);
           if (!part.dynamic && part.toolName === "write_file") {
             const { path, content } = part.input;
             await events.send({ event: "file", data: { action: "write", path, content } });
           } else if (!part.dynamic && part.toolName === "delete_file") {
             await events.send({ event: "file", data: { action: "delete", path: part.input.path } });
+          } else if (!part.dynamic && part.toolName === "read_files") {
+            paths = pathsOf({ paths: part.output.files.flatMap((file) => ("content" in file ? [file.path] : [])) });
           }
-          await reportEnd(part, "completed");
+          await reportEnd(part, "completed", paths);
           break;
+        }
         case "tool-error":
           log.info({ err: part.error, tool: part.toolName }, "An AI tool call failed");
-          await reportEnd(part, "failed");
+          await reportEnd(part, "failed", pathsOf(part.input));
           break;
         case "error":
           throw providerFailed("The AI provider failed. Try again.", part.error);
         case "finish":
           if (quota.isExhausted) throw quotaExceeded();
           // Anything else means that the last step was cut off.
-          if (part.finishReason === "stop" || part.finishReason === "tool-calls") return;
+          if (part.finishReason === "stop" || part.finishReason === "tool-calls") {
+            isDone = true;
+            break;
+          }
           throw providerFailed(
             part.finishReason === "content-filter"
               ? "The AI provider blocked this reply. Try to rephrase your message."
@@ -234,19 +348,22 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
           );
       }
     }
-    throw providerFailed("The AI provider ended its reply early. Try again.");
+    if (!isDone) throw providerFailed("The AI provider ended its reply early. Try again.");
+    if (turn.think) turn.messages.push(...(await result.responseMessages));
   }
 
   /** Both messages of the turn, numbered after the last. Needs the project's lock. */
   async function saveMessages(
     tx: Prisma.TransactionClient,
-    { projectId, turnId, userId, message, reply, toolCalls }: Turn,
+    { projectId, turnId, userId, message, reply, ...turn }: Turn,
     status: "COMPLETED" | "ABORTED" | "FAILED",
     snapshotId: string | null,
   ): Promise<void> {
     const { _max } = await tx.chatMessage.aggregate({ where: { projectId }, _max: { seq: true } });
     const seq = (_max.seq ?? 0) + 1;
     const shared = { projectId, turnId, status };
+    const cutShort = turn.wasCutShort ? [{ wasCutShort: true as const }] : [];
+    const toolCalls: TurnRecord[] = [...turn.toolCalls, ...turn.checks, ...cutShort];
     await tx.chatMessage.createMany({
       data: [
         { ...shared, seq, role: "USER", content: message, authorId: userId },
@@ -314,13 +431,14 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
     const { controller, events, lock, log, turnId } = turn;
     const { signal } = controller;
     let last: ChatEvent | undefined;
+    let used: TokenUsage | undefined;
     let wasCut = false;
     try {
       const timer = setTimeout(() => {
         controller.abort(providerFailed("The AI took too long. Try a smaller request."));
       }, TURN_TIMEOUT_MS);
       try {
-        await generate(turn, span);
+        await work(turn, span);
       } catch (error) {
         if (!signal.aborted) throw error;
         wasCut = true;
@@ -329,7 +447,8 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
         clearTimeout(timer);
       }
       const snapshot = await complete(turn);
-      record(turn, span, "completed", turn.meter.total(false));
+      used = turn.meter.total(false);
+      record(turn, span, "completed", used);
       if (snapshot) {
         const { id: snapshotId, version } = snapshot;
         last = { event: "snapshot", data: { snapshotId, version } };
@@ -343,7 +462,10 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
         last = { event: "error", data: { code, message } };
       }
       await giveUp(turn, isAbort ? "ABORTED" : "FAILED", wasCut).then(
-        () => { record(turn, span, isAbort ? "aborted" : "failed", turn.meter.total(wasCut)); },
+        () => {
+          used = turn.meter.total(wasCut);
+          record(turn, span, isAbort ? "aborted" : "failed", used);
+        },
         (cause: unknown) => {
           log.error({ err: cause, turnId }, "Could not settle an AI turn; the sweep will");
         },
@@ -351,6 +473,10 @@ export function createChatService({ prisma, redis, blobs, metrics }: Stores): Ch
     }
     // First, so that a client that reacts to the last event finds the project free.
     await lock.release();
+    if (used && sum(used) > 0) {
+      const { wasCutShort } = turn;
+      await events.send({ event: "usage", data: { tokens: sum(used), ...(wasCutShort && { wasCutShort }) } });
+    }
     if (last) await events.send(last);
     events.end();
   }

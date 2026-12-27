@@ -1,8 +1,13 @@
 import type { SnapshotDetail } from "@forge/shared";
+import { Copy } from "lucide-react";
 import { type KeyboardEvent, lazy, Suspense } from "react";
 import { Button } from "../../components/ui/Button.tsx";
 import { LoadError, Loading, Notice } from "../../components/ui/Notice.tsx";
+import { Tip } from "../../components/ui/Tip.tsx";
+import { cn } from "../../lib/cn.ts";
 import { hasCode, messageOf } from "../../lib/http.ts";
+import { copyText } from "../projects/link.ts";
+import { FileIcon } from "./FileIcon.tsx";
 import { useContent } from "./queries.ts";
 import type { Drafts } from "./useDrafts.ts";
 import { useSaveFile } from "./useSaveFile.ts";
@@ -72,8 +77,8 @@ export function Editor({
         tone="warn"
         actions={
           <>
-            <Button onClick={discard}>Load latest version</Button>
-            <Button onClick={overwrite}>Save my version</Button>
+            <Button size="sm" onClick={discard}>Load latest version</Button>
+            <Button size="sm" onClick={overwrite}>Save my version</Button>
           </>
         }
       >
@@ -84,7 +89,7 @@ export function Editor({
     );
   } else if (error && draft && !isGenerating) {
     notice = (
-      <Notice tone="warn" actions={<Button disabled={save.isPending} onClick={submit}>Try again</Button>}>
+      <Notice tone="warn" actions={<Button size="sm" disabled={save.isPending} onClick={submit}>Try again</Button>}>
         {hasCode(error, "GENERATION_IN_PROGRESS")
           ? "The AI is changing this project, so nothing can be saved until it is done. Your text is still here."
           : messageOf(error)}
@@ -110,11 +115,30 @@ export function Editor({
 
   const status = isGenerating ? "Read-only while the AI works" : draft ? "Not saved" : `Version ${String(head.version)}`;
   return (
-    <section aria-label="Editor" className="flex h-full flex-col" onKeyDown={onKeyDown}>
-      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-3">
-        <h2 className="min-w-0 flex-1 truncate font-mono text-xs">{path}</h2>
-        <span className="text-ink-500">{canEdit ? status : "Read-only"}</span>
-        {canEdit && <Button look="primary" disabled={!canSave} onClick={submit}>Save</Button>}
+    <section aria-label="Editor" className="flex h-full flex-col bg-surface" onKeyDown={onKeyDown}>
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3.5">
+        <FileIcon path={path} />
+        <h2 className="min-w-0 flex-1 truncate font-mono text-xs text-fg-2" title={path}>{path}</h2>
+        <span
+          className={cn(
+            "truncate rounded-full px-2.5 py-0.5 text-xs font-medium",
+            canEdit && (isGenerating || draft) ? "bg-warning/15 text-warning-fg" : "bg-fg/[0.06] text-fg-3",
+          )}
+        >
+          {canEdit ? status : "Read-only"}
+        </span>
+        <Tip label="Copy code">
+          <Button
+            look="quiet"
+            size="icon-sm"
+            aria-label="Copy code"
+            disabled={text === undefined}
+            onClick={() => { void copyText(text ?? "", "Code copied"); }}
+          >
+            <Copy className="size-3.5" />
+          </Button>
+        </Tip>
+        {canEdit && <Button look="primary" size="sm" className="h-7 px-3" disabled={!canSave} onClick={submit}>Save</Button>}
       </div>
       {notice && <div className="p-2">{notice}</div>}
       <div className="min-h-0 flex-1">{body}</div>

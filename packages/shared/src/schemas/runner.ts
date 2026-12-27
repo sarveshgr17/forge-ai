@@ -6,7 +6,7 @@ import { fileEntrySchema, filePathSchema } from "./file.ts";
 
 // Jobs, from the API to the runner.
 
-export const QUEUES = { deploy: "deploy", sync: "sync", reap: "reap" } as const;
+export const QUEUES = { deploy: "deploy", sync: "sync", reap: "reap", check: "check" } as const;
 
 /** Lets the runner continue the trace of the request that asked for a job. */
 const traceSchema = z.record(z.string(), z.string()).optional();
@@ -21,6 +21,10 @@ export type DeployJob = z.infer<typeof deployJobSchema>;
 
 export const syncJobSchema = z.object({ sessionId: z.uuid(), trace: traceSchema });
 export type SyncJob = z.infer<typeof syncJobSchema>;
+
+/** Builds an app whose files are not committed yet. Its sandbox is named by `checkId`. */
+export const checkJobSchema = z.object({ checkId: z.uuid(), slug: previewSlugSchema, trace: traceSchema });
+export type CheckJob = z.infer<typeof checkJobSchema>;
 
 // The internal API, which the runner calls.
 
@@ -64,6 +68,20 @@ export const sandboxFilesSchema = z.object({
   deleted: z.array(filePathSchema),
 });
 export type SandboxFiles = z.infer<typeof sandboxFilesSchema>;
+
+export const checkFilesSchema = z.object({ files: z.array(sandboxFileSchema) });
+export type CheckFiles = z.infer<typeof checkFilesSchema>;
+
+/** The end of what a failed build printed. More would only cost the model tokens. */
+export const MAX_CHECK_OUTPUT = 4000;
+
+/** Skipped means that we could not check, which says nothing about the app. */
+export const checkResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("passed") }),
+  z.object({ status: z.literal("failed"), output: z.string().max(MAX_CHECK_OUTPUT) }),
+  z.object({ status: z.literal("skipped") }),
+]);
+export type CheckResult = z.infer<typeof checkResultSchema>;
 
 export const reportSyncedSchema = z.object({ snapshotId: z.uuid() });
 

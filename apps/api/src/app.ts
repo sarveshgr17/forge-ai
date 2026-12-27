@@ -17,6 +17,7 @@ import { registerBillingRoutes } from "./modules/billing/routes.ts";
 import { startSweep } from "./modules/billing/sweep.ts";
 import { registerFileRoutes } from "./modules/files/routes.ts";
 import { registerHealthRoutes } from "./modules/health/routes.ts";
+import { type Checks, createChecks } from "./modules/projects/checks.ts";
 import { registerDeployRoutes } from "./modules/projects/deploy.ts";
 import { registerPreviewTicketRoute } from "./modules/projects/preview-ticket.ts";
 import { registerProjectRoutes } from "./modules/projects/routes.ts";
@@ -41,6 +42,7 @@ declare module "fastify" {
     signals: Signals;
     metrics: Metrics;
     sandboxes: Sandboxes;
+    checks: Checks;
   }
 }
 
@@ -76,6 +78,7 @@ export async function buildApp(
   app.decorate("signals", createSignals(redis, onError));
   app.decorate("metrics", createMetrics(app.prisma));
   app.decorate("sandboxes", createSandboxes(app, config.sandbox));
+  app.decorate("checks", createChecks(app, config.queuePrefix));
   app.addHook("onClose", async () => {
     await app.jobs.close();
     app.signals.close();
@@ -101,7 +104,7 @@ export async function buildApp(
   registerPreviewTicketRoute(app, config.preview);
   registerFileRoutes(app);
   registerSnapshotRoutes(app);
-  registerChatRoutes(app, model);
+  registerChatRoutes(app, model, config.checkTimeoutMs);
   const { stripe: stripeConfig, webOrigin } = config;
   await registerBillingRoutes(app, { config: stripeConfig, webOrigin, client: stripe });
   startSweep(app);

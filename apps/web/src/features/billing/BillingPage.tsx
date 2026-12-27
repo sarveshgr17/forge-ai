@@ -1,32 +1,24 @@
-import { type Billing, billingRedirectSchema, billingSchema } from "@forge/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type Billing, billingRedirectSchema } from "@forge/shared";
+import { useMutation } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { useApi } from "../../app/services.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { LoadError, Loading, Notice } from "../../components/ui/Notice.tsx";
+import { cn } from "../../lib/cn.ts";
 import { messageOf } from "../../lib/http.ts";
-import { keys } from "../../lib/query-keys.ts";
+import { Card } from "../settings/SettingsLayout.tsx";
+import { useBilling } from "./useBilling.ts";
 
 const number = new Intl.NumberFormat("en");
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
 
-function Card({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="rounded-xl border border-line bg-white p-5">
-      <h2 className="font-medium text-ink-700">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-function Usage({ usage: { usedTokens, limitTokens } }: Pick<Billing, "usage">) {
+function Usage({ usage: { usedTokens, limitTokens, think } }: Pick<Billing, "usage">) {
   // A turn that was under way when the limit was reached can go over it.
   const shown = Math.min(usedTokens, limitTokens);
   const isFull = usedTokens >= limitTokens;
   return (
     <Card title="Tokens used today">
-      <p className="mt-2 text-xl font-semibold tabular-nums">
+      <p className="text-2xl font-semibold tracking-[-0.03em] text-fg-heading tabular-nums">
         {number.format(usedTokens)} of {number.format(limitTokens)}
       </p>
       <div
@@ -35,14 +27,20 @@ function Usage({ usage: { usedTokens, limitTokens } }: Pick<Billing, "usage">) {
         aria-valuemin={0}
         aria-valuemax={limitTokens}
         aria-valuenow={shown}
-        className="mt-3 h-2 overflow-hidden rounded-full bg-brand-100"
+        className="mt-4 h-2 overflow-hidden rounded-full bg-fg/[0.08]"
       >
         <div
-          className={`h-full rounded-full ${isFull ? "bg-danger-600" : "bg-brand-600"}`}
+          className={cn("h-full rounded-full", isFull ? "bg-danger" : "bg-linear-to-r/srgb from-brand-blue via-brand-violet to-brand-rose")}
           style={{ width: `${String((shown / limitTokens) * 100)}%` }}
         />
       </div>
-      <p className="mt-3 text-ink-500">Chat uses tokens. The count starts again at midnight UTC.</p>
+      <p className="mt-3 text-fg-3">Chat uses tokens. The count starts again at midnight UTC.</p>
+      {think && think.limit !== null && (
+        <p className="mt-3 flex justify-between border-t border-line pt-3">
+          <span className="text-fg-2">Think messages today</span>
+          <span className="text-fg-heading tabular-nums">{think.used} of {think.limit}</span>
+        </p>
+      )}
     </Card>
   );
 }
@@ -59,9 +57,9 @@ function PlanCard({ billing: { isEnabled, subscription } }: { billing: Billing }
   const end = currentPeriodEnd === null ? undefined : date.format(new Date(currentPeriodEnd));
   return (
     <Card title="Plan">
-      <p className="mt-2 text-xl font-semibold">{isPro ? "Pro" : "Free"}</p>
+      <p className="text-2xl font-semibold tracking-[-0.03em] text-fg-heading">{isPro ? "Pro" : "Free"}</p>
       {isPro && end !== undefined && (
-        <p className="mt-1 text-ink-500">{cancelAtPeriodEnd ? "Ends on" : "Renews on"} {end}</p>
+        <p className="mt-1 text-fg-3">{cancelAtPeriodEnd ? "Ends on" : "Renews on"} {end}</p>
       )}
       {(status === "PAST_DUE" || status === "UNPAID") && (
         <Notice tone="warn" className="mt-3">Your last payment failed. Update your payment method.</Notice>
@@ -69,7 +67,7 @@ function PlanCard({ billing: { isEnabled, subscription } }: { billing: Billing }
       {isEnabled ? (
         <div className="mt-4">
           <Button
-            look={isPro ? "secondary" : "primary"}
+            look={isPro ? "outline" : "primary"}
             disabled={redirect.isPending}
             onClick={() => { redirect.mutate(isPro ? "portal" : "checkout"); }}
           >
@@ -77,7 +75,7 @@ function PlanCard({ billing: { isEnabled, subscription } }: { billing: Billing }
           </Button>
         </div>
       ) : (
-        <p className="mt-3 text-ink-500">Payments are switched off on this server, so plans cannot be changed.</p>
+        <p className="mt-3 text-fg-3">Payments are switched off on this server, so plans cannot be changed.</p>
       )}
       {redirect.error && <Notice className="mt-3">{messageOf(redirect.error)}</Notice>}
     </Card>
@@ -85,25 +83,21 @@ function PlanCard({ billing: { isEnabled, subscription } }: { billing: Billing }
 }
 
 export function BillingPage() {
-  const api = useApi();
   const [params] = useSearchParams();
-  const billing = useQuery({
-    queryKey: keys.billing,
-    queryFn: ({ signal }) => api.json("/api/billing", billingSchema, { signal }),
-  });
+  const billing = useBilling();
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Plan and usage</h1>
+      <h2 className="sr-only">Plan and usage</h2>
       {params.get("checkout") === "success" && billing.data?.subscription.plan === "FREE" && (
-        <Notice tone="info" className="mt-4">
+        <Notice tone="info">
           Thank you. Your plan changes as soon as Stripe confirms the payment. Reload the page to check.
         </Notice>
       )}
       {billing.data ? (
-        <div className="mt-6 grid gap-4 md:grid-cols-2">
+        <>
           <PlanCard billing={billing.data} />
           <Usage usage={billing.data.usage} />
-        </div>
+        </>
       ) : billing.error ? (
         <LoadError message={messageOf(billing.error)} onRetry={() => { void billing.refetch(); }} />
       ) : (

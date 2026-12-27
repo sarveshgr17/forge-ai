@@ -2,7 +2,7 @@ import { createRegistry, inSpan } from "@forge/telemetry";
 import { Counter, Histogram, type Registry } from "prom-client";
 import type { SandboxProvider } from "./providers/types.ts";
 
-type Step = "create" | "sync" | "install" | "start" | "wait";
+type Step = "create" | "sync" | "install" | "build" | "start" | "wait";
 
 /** What the runner measures. Labels never name a sandbox. */
 export interface Metrics {
@@ -22,7 +22,7 @@ export function createMetrics(): Metrics {
   });
   const steps = new Histogram({
     name: "forge_deploy_step_duration_seconds",
-    help: "Time that each step of a deploy, or of a pushed edit, takes, also if it fails",
+    help: "Time that each step of a deploy, a pushed edit or a check takes, also if it fails",
     labelNames: ["step"],
     buckets: [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300],
     registers,
@@ -49,6 +49,7 @@ export function measureProvider(provider: SandboxProvider, metrics: Metrics): Sa
     create: (spec) => measure("create", () => provider.create(spec)),
     sync: (sessionId, changes) => measure("sync", () => provider.sync(sessionId, changes)),
     install: (sessionId) => measure("install", () => provider.install(sessionId)),
+    build: (sessionId) => measure("build", () => provider.build(sessionId)),
     start: (sessionId) => measure("start", () => provider.start(sessionId)),
     waitUntilReady: (sessionId) => measure("wait", () => provider.waitUntilReady(sessionId)),
     destroy: (sessionId) => provider.destroy(sessionId),

@@ -6,10 +6,19 @@ export const DAILY_TOKEN_LIMIT: Readonly<Record<Plan, number>> = {
   PRO: 10_000_000,
 };
 
+/** Messages that think, per UTC day. Null means that only the tokens limit them. */
+export const DAILY_THINK_LIMIT: Readonly<Record<Plan, number | null>> = { FREE: 3, PRO: null };
+
+type Subscribed = { plan: Plan; status: SubscriptionStatus } | null;
+
 /** A paid plan counts only while it is in good standing. */
-export function dailyTokenLimit(
-  subscription: { plan: Plan; status: SubscriptionStatus } | null,
-): number {
+function currentPlan(subscription: Subscribed): Plan {
   const isCurrent = subscription?.status === "ACTIVE" || subscription?.status === "TRIALING";
-  return DAILY_TOKEN_LIMIT[isCurrent ? subscription.plan : "FREE"];
+  return isCurrent ? subscription.plan : "FREE";
 }
+
+export const dailyTokenLimit = (subscription: Subscribed): number =>
+  DAILY_TOKEN_LIMIT[currentPlan(subscription)];
+
+export const dailyThinkLimit = (subscription: Subscribed): number | null =>
+  DAILY_THINK_LIMIT[currentPlan(subscription)];

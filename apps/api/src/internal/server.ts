@@ -49,7 +49,7 @@ export async function buildInternalServer(
     }
     done();
   });
-  registerInternalRoutes(internal, app.sandboxes);
+  registerInternalRoutes(internal, app);
   if (config.telemetry.metricsToken !== "") {
     const { registry } = app.metrics;
     internal.get("/metrics", { config: { caller: "prometheus" } }, async (_request, reply) =>

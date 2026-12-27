@@ -5,7 +5,9 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
-    "types": ["node", "vite/client"]
+    "types": ["node", "vite/client"],
+    // cmdk does not say which React types it needs, so it would find those of version 19.
+    "paths": { "react": ["./node_modules/@types/react"] }
   },
   "include": ["vite.config.ts", "vitest.config.ts", "src", "test"]
 }

@@ -2,10 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Describe an app, edit its code, and see it run." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="application-name" content="Forge.ai" />
+    <meta name="description" content="Create apps and websites by chatting with AI. Edit the code, and see it run." />
+    <meta name="theme-color" content="#fbfaf8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#171716" media="(prefers-color-scheme: dark)" />
+    <meta property="og:site_name" content="Forge.ai" />
+    <meta property="og:title" content="Forge.ai — build apps by chatting" />
+    <meta property="og:description" content="Create apps and websites by chatting with AI. Edit the code, and see it run." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Forge.ai</title>
+    <title>Forge.ai — build apps by chatting</title>
+    <!-- Before the first paint, so that dark mode does not flash white. -->
+    <script>
+      document.documentElement.classList.toggle("dark", matchMedia("(prefers-color-scheme: dark)").matches);
+    </script>
   </head>
   <body>
     <div id="root"></div>

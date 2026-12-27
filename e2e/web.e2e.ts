@@ -22,10 +22,10 @@ afterAll(async () => {
 
 const newContext = () => openContext(browser);
 
-async function signIn(page: Page, { email, password }: User, path = "/"): Promise<void> {
+async function signIn(page: Page, { email, password }: User, path = "/dashboard"): Promise<void> {
   await page.goto(path);
   await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
@@ -42,7 +42,7 @@ it("signs up, creates a project, edits it, runs a private preview, and restores 
   await page.getByRole("link", { name: "Create an account" }).click();
   await page.getByLabel("Name").fill("Ada");
   await page.getByLabel("Email").fill(`e2e-${randomUUID()}@example.com`);
-  await page.getByLabel("Password").fill(randomUUID());
+  await page.getByLabel("Password", { exact: true }).fill(randomUUID());
   await page.getByRole("button", { name: "Create account" }).click();
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByLabel("Name").fill("Bakery");
@@ -117,7 +117,8 @@ it("Ctrl+S saves the very first edit, however soon it comes", async () => {
     await typeCode(page, appWith("saved"));
     await page.keyboard.press("ControlOrMeta+s");
     await page.getByText("Version 2", { exact: true }).waitFor();
-    await page.getByRole("link", { name: "All projects" }).click();
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("menuitem", { name: "Home" }).click();
   }
 });
 
@@ -128,7 +129,7 @@ it("tabs that refresh at the same moment all stay signed in, and sign out togeth
   const [page] = pages;
   if (!page) throw new Error("No page");
   await signIn(page, user);
-  await page.getByRole("heading", { name: "Projects" }).waitFor();
+  await page.getByRole("heading", { name: /^Ready to build/ }).waitFor();
 
   const answers: number[] = [];
   context.on("response", (response) => {

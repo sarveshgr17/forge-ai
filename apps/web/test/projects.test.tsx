@@ -35,7 +35,7 @@ it("can try again when the server cannot be reached at first", async () => {
   const retry = await screen.findByRole("button", { name: "Try again" });
   server.on.clear();
   await user.click(retry);
-  await screen.findByRole("heading", { name: "Projects" });
+  await screen.findByRole("heading", { name: "Ready to build, Ada?" });
 });
 
 it("shows the server's reason when it refuses the first refresh for now", async () => {
@@ -68,21 +68,23 @@ it("an owner renames and deletes; others are not offered it", async () => {
   const mine = server.addProject("Mine");
   server.addProject("Theirs", "EDITOR");
   const { user } = renderApp(server);
-  await user.click(await screen.findByRole("button", { name: "Actions for Theirs" }));
+  // The sidebar lists them as well.
+  const page = within(await screen.findByRole("main"));
+  await user.click(await page.findByRole("button", { name: "Actions for Theirs" }));
   await screen.findByRole("menuitem", { name: "Members" });
   expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
   await user.keyboard("{Escape}");
 
-  await user.click(button("Actions for Mine"));
+  await user.click(await page.findByRole("button", { name: "Actions for Mine" }));
   await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
   const name = await screen.findByLabelText("Name");
   await user.clear(name);
   await user.type(name, "Ours{Enter}");
-  await screen.findByRole("link", { name: "Ours" });
+  await page.findByRole("link", { name: "Ours" });
   expect(mine.name).toBe("Ours");
 
-  await user.click(button("Actions for Ours"));
+  await user.click(await page.findByRole("button", { name: "Actions for Ours" }));
   await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
   await user.click(await screen.findByRole("button", { name: "Delete project" }));
   await waitFor(() => { expect(screen.queryByRole("link", { name: "Ours" })).toBeNull(); });

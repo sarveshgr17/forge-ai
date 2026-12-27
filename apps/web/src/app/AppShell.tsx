@@ -1,49 +1,61 @@
-import { CircleUserRound } from "lucide-react";
-import { useState } from "react";
-import { Link, Outlet, useNavigate } from "react-router";
+import { Menu } from "lucide-react";
+import { Dialog } from "radix-ui";
+import { useCallback, useEffect, useState } from "react";
+import { Outlet } from "react-router";
 import { Logo } from "../brand/Logo.tsx";
 import { Button } from "../components/ui/Button.tsx";
-import { Menu } from "../components/ui/Menu.tsx";
-import { messageOf } from "../lib/http.ts";
-import { useAuth, useUser } from "./services.ts";
+import { usePrefs } from "./prefs.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { ThemeToggle } from "./ThemeToggle.tsx";
 
-export function AccountMenu() {
-  const auth = useAuth();
-  const user = useUser();
-  const navigate = useNavigate();
-  const [error, setError] = useState<string>();
-  const signOut = () => {
-    setError(undefined);
-    auth.logout().catch((cause: unknown) => { setError(messageOf(cause)); });
-  };
-  return (
-    <>
-      {error !== undefined && <span role="alert" className="text-danger-600">{error}</span>}
-      <Menu
-        trigger={
-          <Button look="quiet" className="px-2" aria-label="Account"><CircleUserRound className="size-5" /></Button>
-        }
-        heading={user.email}
-        items={[
-          { label: "Plan and usage", onSelect: () => { void navigate("/billing"); } },
-          { label: "Sign out", onSelect: signOut },
-        ]}
-      />
-    </>
-  );
-}
-
-/** The frame of every page but the workspace. */
+/** The frame of every page but the workspace: a sidebar, which is a drawer on small screens. */
 export function AppShell() {
+  const { prefs, update } = usePrefs();
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const toggle = useCallback(() => {
+    update(({ isSidebarCollapsed }) => ({ isSidebarCollapsed: !isSidebarCollapsed }));
+  }, [update]);
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => {
+      const isShortcut = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
+      if (!isShortcut || event.key.toLowerCase() !== "b") return;
+      event.preventDefault();
+      toggle();
+    };
+    window.addEventListener("keydown", listen);
+    return () => { window.removeEventListener("keydown", listen); };
+  }, [toggle]);
+
   return (
-    <div className="min-h-full">
-      <header className="border-b border-line bg-white">
-        <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-5">
-          <Link to="/" aria-label="Forge.ai, your projects" className="flex"><Logo /></Link>
-          <AccountMenu />
-        </div>
-      </header>
-      <main className="mx-auto max-w-4xl px-5 py-10"><Outlet /></main>
+    <div className="flex h-svh bg-depth">
+      <div className="hidden md:block"><Sidebar isCollapsed={prefs.isSidebarCollapsed} onToggle={toggle} /></div>
+      <Dialog.Root open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/40 md:hidden" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className="fixed inset-y-0 left-0 z-50 animate-fade-in shadow-float outline-none md:hidden"
+          >
+            <Dialog.Title className="sr-only">Navigation</Dialog.Title>
+            <Sidebar onNavigate={() => { setIsDrawerOpen(false); }} />
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      <div className="flex min-w-0 flex-1 flex-col md:py-2 md:pr-2">
+        <header className="flex h-12 shrink-0 items-center justify-between px-3 md:hidden">
+          <div className="flex items-center gap-1">
+            <Button look="quiet" size="icon" aria-label="Open navigation" onClick={() => { setIsDrawerOpen(true); }}>
+              <Menu className="size-5" />
+            </Button>
+            <Logo to="/dashboard" />
+          </div>
+          <ThemeToggle />
+        </header>
+        <main className="min-h-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl md:border md:border-line md:shadow-surface">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }

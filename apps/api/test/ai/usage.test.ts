@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { chat, recordOf, startWorkspace } from "./helpers.ts";
-import { callTools, finish, reply, scriptedModel, toolCall } from "./model.ts";
+import { callTools, finish, reasoning, reply, scriptedModel, text, toolCall } from "./model.ts";
 
 it("charges the sum of all steps, with thinking counted once", async () => {
   const list = toolCall("list_files", {});
@@ -25,13 +25,29 @@ it("charges the sum of all steps, with thinking counted once", async () => {
   ]);
 });
 
-it("estimates a step whose usage the provider did not report", async () => {
+it("charges reported thinking, not the length of its summary", async () => {
+  const workspace = await startWorkspace(
+    scriptedModel(() => [
+      ...reasoning("x".repeat(3000)),
+      ...text("Done."),
+      finish("stop", { input: 1000, output: 50, thinking: 40 }),
+    ]),
+  );
+  await chat(workspace.ada, workspace.project.id);
+  expect((await recordOf(workspace)).usage).toMatchObject([
+    { promptTokens: 1000, completionTokens: 10, thinkingTokens: 40, chargedTokens: 1050, isEstimated: false },
+  ]);
+});
+
+it.each([undefined, 0])("estimates a step whose usage the provider did not report (thinking: %s)", async (thinking) => {
   const silent = finish();
   if (silent.type !== "finish") throw new Error("Not a finish part");
   silent.usage.inputTokens.total = undefined;
   silent.usage.outputTokens.total = undefined;
+  silent.usage.outputTokens.reasoning = thinking;
   const workspace = await startWorkspace(
     scriptedModel(() => [
+      ...reasoning("x".repeat(150)),
       { type: "text-start", id: "t" },
       { type: "text-delta", id: "t", delta: "x".repeat(300) },
       { type: "text-end", id: "t" },
@@ -40,6 +56,6 @@ it("estimates a step whose usage the provider did not report", async () => {
   );
   await chat(workspace.ada, workspace.project.id);
   const { usage: [usage] } = await recordOf(workspace);
-  expect(usage).toMatchObject({ isEstimated: true, completionTokens: 100 });
+  expect(usage).toMatchObject({ isEstimated: true, completionTokens: 100, thinkingTokens: 50 });
   expect(usage?.promptTokens).toBeGreaterThan(0);
 });

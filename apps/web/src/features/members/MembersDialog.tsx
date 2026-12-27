@@ -7,15 +7,19 @@ import {
   projectRoleSchema,
 } from "@forge/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { Link2, UserMinus } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import { toast } from "sonner";
 import { useApi, useUser } from "../../app/services.ts";
+import { Avatar } from "../../components/ui/Avatar.tsx";
 import { Button } from "../../components/ui/Button.tsx";
 import { Dialog } from "../../components/ui/Dialog.tsx";
-import { CONTROL, Field } from "../../components/ui/Field.tsx";
-import { LoadError, Loading, Notice } from "../../components/ui/Notice.tsx";
+import { Field, Select } from "../../components/ui/Field.tsx";
+import { LoadError, Notice } from "../../components/ui/Notice.tsx";
+import { Skeleton } from "../../components/ui/Skeleton.tsx";
 import { messageOf } from "../../lib/http.ts";
 import { keys } from "../../lib/query-keys.ts";
+import { copyProjectLink } from "../projects/link.ts";
 import { ROLE_NAMES, RoleBadge } from "../projects/RoleBadge.tsx";
 
 export function useMembers(projectId: string) {
@@ -37,7 +41,6 @@ type Change =
   | { type: "remove"; userId: string };
 
 function AddMember({ isPending, onAdd }: { isPending: boolean; onAdd: (email: string, role: ProjectRole) => Promise<unknown> }) {
-  const roleId = useId();
   const [isInvalid, setIsInvalid] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -49,19 +52,20 @@ function AddMember({ isPending, onAdd }: { isPending: boolean; onAdd: (email: st
     }
   };
   return (
-    <form noValidate onSubmit={submit} className="mb-4 flex items-start gap-2">
+    <form noValidate onSubmit={submit} className="mb-4 flex flex-wrap items-start gap-2">
       <Field
         name="email"
         label="Email"
+        isLabelHidden
         type="email"
-        className="min-w-0 flex-1"
+        placeholder="Add someone by email"
+        autoComplete="off"
+        className="min-w-44 flex-1"
+        inputClassName="rounded-full px-4"
         error={isInvalid ? "Enter a valid email address" : undefined}
       />
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={roleId} className="font-medium text-ink-700">Role</label>
-        <select id={roleId} name="role" defaultValue="EDITOR" className={CONTROL}>{ROLE_OPTIONS}</select>
-      </div>
-      <Button type="submit" look="primary" className="mt-[1.625rem] h-9" disabled={isPending}>Add</Button>
+      <Select name="role" aria-label="Role" defaultValue="EDITOR">{ROLE_OPTIONS}</Select>
+      <Button type="submit" look="primary" className="h-10" disabled={isPending}>Add</Button>
     </form>
   );
 }
@@ -93,7 +97,8 @@ export function MembersDialog({
       }
       return api.request(`${url}/${input.userId}`, { method: "DELETE" });
     },
-    onSuccess: async () => {
+    onSuccess: async (_, input) => {
+      if (input.type === "add") toast.success(`Added ${input.email}`);
       // An owner can also have changed their own role.
       await Promise.all(
         [keys.members(project.id), keys.project(project.id), keys.projects].map((queryKey) =>
@@ -113,16 +118,17 @@ export function MembersDialog({
   const error = change.error ?? leave.error;
 
   const row = ({ userId, name, email, role }: ProjectMember) => (
-    <li key={userId} className="flex items-center gap-2 py-2.5">
+    <li key={userId} className="flex items-center gap-3 rounded-xl px-2 py-2">
+      <Avatar name={name} email={email} size={32} />
       <div className="min-w-0 flex-1">
-        <p className="truncate font-medium">{name}{userId === user.id && " (you)"}</p>
-        <p className="truncate text-ink-500">{email}</p>
+        <p className="truncate font-medium text-fg-heading">{name}{userId === user.id && " (you)"}</p>
+        <p className="truncate text-xs text-fg-3">{email}</p>
       </div>
       {isOwner ? (
         <>
-          <select
+          <Select
             aria-label={`Role of ${name}`}
-            className={CONTROL}
+            className="h-8 border-transparent bg-transparent hover:bg-fg/[0.06]"
             value={role}
             disabled={change.isPending}
             onChange={(event) => {
@@ -130,16 +136,16 @@ export function MembersDialog({
             }}
           >
             {ROLE_OPTIONS}
-          </select>
-          {userId !== user.id && (
+          </Select>
+          {userId === user.id ? <span className="size-8" /> : (
             <Button
               look="quiet"
-              className="px-2"
+              size="icon"
               aria-label={`Remove ${name}`}
               disabled={change.isPending}
               onClick={() => { change.mutate({ type: "remove", userId }); }}
             >
-              <X className="size-4" />
+              <UserMinus className="size-4" />
             </Button>
           )}
         </>
@@ -150,7 +156,16 @@ export function MembersDialog({
   );
 
   return (
-    <Dialog title="Members" onClose={onClose}>
+    <Dialog
+      title="Members"
+      description={
+        isOwner
+          ? `Who can open “${project.name}”. People need an account before you can add them.`
+          : `Who can open “${project.name}”.`
+      }
+      className="max-w-lg"
+      onClose={onClose}
+    >
       {isOwner && (
         <AddMember
           isPending={change.isPending}
@@ -159,14 +174,17 @@ export function MembersDialog({
       )}
       {error && <Notice className="mb-3">{messageOf(error)}</Notice>}
       {members.data ? (
-        <ul className="divide-y divide-line">{members.data.map(row)}</ul>
+        <ul className="-mx-2 max-h-[300px] overflow-y-auto">{members.data.map(row)}</ul>
       ) : members.error ? (
         <LoadError message={messageOf(members.error)} onRetry={() => { void members.refetch(); }} />
       ) : (
-        <Loading />
+        <div role="status" aria-label="Loading" className="flex flex-col gap-3">
+          {[0, 1].map((line) => <Skeleton key={line} className="h-10" />)}
+        </div>
       )}
-      <div className="mt-4 flex justify-end">
-        <Button disabled={leave.isPending} onClick={() => { leave.mutate(); }}>Leave project</Button>
+      <div className="mt-5 flex items-center justify-between border-t border-line pt-4">
+        <Button size="sm" onClick={() => { void copyProjectLink(project.id); }}><Link2 className="size-3.5" />Copy link</Button>
+        <Button look="quiet" size="sm" disabled={leave.isPending} onClick={() => { leave.mutate(); }}>Leave project</Button>
       </div>
     </Dialog>
   );

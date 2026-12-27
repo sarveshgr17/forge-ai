@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  checkFilesSchema,
+  type CheckResult,
   type ExpireResult,
   expireResultSchema,
   reconcileResultSchema,
@@ -30,6 +32,9 @@ export interface InternalApi {
   synced: (sessionId: string, snapshotId: string) => Promise<void>;
   expire: (sessionId: string) => Promise<ExpireResult>;
   reconcile: (sessionIds: string[]) => Promise<string[]>;
+  /** The files to build. Undefined when nobody waits for the check any more. */
+  checkFiles: (checkId: string) => Promise<FileChanges | undefined>;
+  reportCheck: (checkId: string, result: CheckResult) => Promise<void>;
 }
 
 const ATTEMPTS = 4;
@@ -65,7 +70,7 @@ export function createInternalApi({
 
   /** Undefined when the answer is 404 or has no content. */
   async function call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
-    const response = await fetchWithRetry(`${url}/internal/sandboxes${path}`, {
+    const response = await fetchWithRetry(`${url}/internal${path}`, {
       method,
       headers: {
         authorization: `Bearer ${token}`,
@@ -90,7 +95,7 @@ export function createInternalApi({
     return { path, content };
   }
 
-  async function download({ snapshotId, files, deleted }: SandboxFiles): Promise<Download> {
+  async function downloadAll(files: SandboxFile[]): Promise<FileChanges["files"]> {
     const total = files.reduce((sum, file) => sum + file.sizeBytes, 0);
     if (total > MAX_TOTAL_BYTES) {
       throw new SandboxError("PROJECT_TOO_LARGE", `The project has ${String(total)} bytes`);
@@ -102,24 +107,37 @@ export function createInternalApi({
         for (const file of queue) contents.push(await downloadFile(file));
       }),
     );
-    return { snapshotId, changes: { files: contents, deleted } };
+    return contents;
   }
+
+  const download = async ({ snapshotId, files, deleted }: SandboxFiles): Promise<Download> => ({
+    snapshotId,
+    changes: { files: await downloadAll(files), deleted },
+  });
 
   return {
     report: async (sessionId, input) =>
-      reportStatusResultSchema.parse(await call("POST", `/${sessionId}/status`, input)),
+      reportStatusResultSchema.parse(await call("POST", `/sandboxes/${sessionId}/status`, input)),
     files: async (sessionId) =>
-      download(sandboxFilesSchema.parse(await call("GET", `/${sessionId}/files`))),
+      download(sandboxFilesSchema.parse(await call("GET", `/sandboxes/${sessionId}/files`))),
     async changes(sessionId) {
-      const changes = await call("GET", `/${sessionId}/changes`);
+      const changes = await call("GET", `/sandboxes/${sessionId}/changes`);
       return changes === undefined ? undefined : download(sandboxFilesSchema.parse(changes));
     },
     async synced(sessionId, snapshotId) {
-      await call("POST", `/${sessionId}/synced`, { snapshotId });
+      await call("POST", `/sandboxes/${sessionId}/synced`, { snapshotId });
     },
     expire: async (sessionId) =>
-      expireResultSchema.parse(await call("POST", `/${sessionId}/expire`)),
+      expireResultSchema.parse(await call("POST", `/sandboxes/${sessionId}/expire`)),
     reconcile: async (sessionIds) =>
-      reconcileResultSchema.parse(await call("POST", "/reconcile", { sessionIds })).over,
+      reconcileResultSchema.parse(await call("POST", "/sandboxes/reconcile", { sessionIds })).over,
+    async checkFiles(checkId) {
+      const found = await call("GET", `/checks/${checkId}/files`);
+      if (found === undefined) return undefined;
+      return { files: await downloadAll(checkFilesSchema.parse(found).files), deleted: [] };
+    },
+    async reportCheck(checkId, result) {
+      await call("POST", `/checks/${checkId}/result`, result);
+    },
   };
 }

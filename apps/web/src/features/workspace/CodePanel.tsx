@@ -47,7 +47,8 @@ function NewFileDialog({
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
         <Field name="path" label="Path" placeholder="src/components/Header.tsx" autoComplete="off" error={problem} />
         {save.error && <Notice>{messageOf(save.error)}</Notice>}
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          <Button look="quiet" onClick={onClose}>Cancel</Button>
           <Button type="submit" look="primary" disabled={save.isPending}>Create</Button>
         </div>
       </form>
@@ -62,6 +63,8 @@ export function CodePanel({
   staged,
   canEdit,
   isGenerating,
+  selected,
+  onSelect,
 }: {
   projectId: string;
   head: SnapshotDetail;
@@ -69,8 +72,9 @@ export function CodePanel({
   staged: StagedFiles;
   canEdit: boolean;
   isGenerating: boolean;
+  selected: string;
+  onSelect: (path: string) => void;
 }) {
-  const [selected, setSelected] = useState("src/App.tsx");
   const [isCreating, setIsCreating] = useState(false);
 
   const paths = new Set([...head.files.map(({ path }) => path), ...Object.keys(drafts.byPath)]);
@@ -87,13 +91,13 @@ export function CodePanel({
 
   return (
     <div className="flex h-full min-h-0">
-      <div className="flex w-56 shrink-0 flex-col overflow-y-auto border-r border-line p-2 max-md:w-40">
-        <div className="mb-1 flex h-8 items-center justify-between pl-2 font-medium text-ink-500">
+      <div className="flex w-58 shrink-0 flex-col overflow-y-auto border-r border-line bg-canvas p-2 max-lg:w-40">
+        <div className="mb-1 flex h-7 shrink-0 items-center justify-between pl-2 text-xs font-medium text-fg-3">
           Files
           {canEdit && (
             <Button
               look="quiet"
-              className="px-2"
+              size="icon-sm"
               aria-label="New file"
               disabled={isGenerating}
               onClick={() => { setIsCreating(true); }}
@@ -102,11 +106,11 @@ export function CodePanel({
             </Button>
           )}
         </div>
-        <FileTree paths={all} selected={path} marks={marks} onSelect={setSelected} />
+        <FileTree paths={all} selected={path} marks={marks} onSelect={onSelect} />
       </div>
       <div className="min-w-0 flex-1">
         {path === undefined ? (
-          <p className="p-6 text-ink-500">This project has no files.</p>
+          <p className="p-6 text-fg-3">This project has no files.</p>
         ) : (
           <Editor
             projectId={projectId}
@@ -126,7 +130,7 @@ export function CodePanel({
           paths={all}
           onClose={() => { setIsCreating(false); }}
           onCreated={(created) => {
-            setSelected(created);
+            onSelect(created);
             setIsCreating(false);
           }}
         />

@@ -20,6 +20,16 @@ export function text(...deltas: string[]): Part[] {
   ];
 }
 
+/** What the model thinks before it answers, as a summary. */
+export function reasoning(...deltas: string[]): Part[] {
+  const id = newId("reasoning");
+  return [
+    { type: "reasoning-start", id },
+    ...deltas.map((delta) => ({ type: "reasoning-delta" as const, id, delta })),
+    { type: "reasoning-end", id },
+  ];
+}
+
 export function toolCall(toolName: string, input: object): Part {
   return { type: "tool-call", toolCallId: newId("call"), toolName, input: JSON.stringify(input) };
 }

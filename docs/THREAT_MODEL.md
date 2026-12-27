@@ -130,7 +130,7 @@ There is no audit log of sign-ins, role changes or deletions: see [R9](#residual
 
 ### Repudiation
 
-Each sandbox has a session row with who deployed it, which snapshot, and how it ended. What code does inside is not recorded, and its output is thrown away. The egress proxy logs each connection in Docker; on Kubernetes nothing does (R3).
+Each sandbox has a session row with who deployed it, which snapshot, and how it ended. What code does inside is not recorded, and its output is thrown away, except for the end of a failed build (D94), which is saved with the chat for the model. The egress proxy logs each connection in Docker; on Kubernetes nothing does (R3).
 
 ### Information disclosure
 
@@ -148,7 +148,9 @@ Each sandbox has a session row with who deployed it, which snapshot, and how it 
 | Threat | Mitigation | Proof |
 |---|---|---|
 | Using up CPU, memory, disk or processes | 1 CPU, 1.5 GB, files in size-limited memory (D47, D73), and 256 processes in Docker. For Kubernetes see R4 | `docker-hardening.test.ts`, `k8s-hardening.k8s.ts` |
-| Many sandboxes | 2 per user under a row lock (D40), and a `ResourceQuota` for all | `deploy/deploy.test.ts`, `k8s-cluster.k8s.ts` |
+| Many sandboxes | 2 per user under a row lock (D40), and a `ResourceQuota` for all. Build checks have none of those 2, but each user has one at a time, and a runner does two (D94) | `deploy/deploy.test.ts`, `billing/quota.test.ts`, `k8s-cluster.k8s.ts` |
+| Build checks that never end | The API waits 2 minutes, and the reconciler removes a sandbox whose check nobody waits for (D94) | `deploy/checks.test.ts`, `check.test.ts` |
+| Build output that gives the model orders | It is marked as data. The model can only change files of this project, and the user can roll back | `ai/think.test.ts` |
 | Sandboxes that never end | 30 minutes idle, 4 hours at most (D43). A delayed job ends them, a reconciler catches what it misses (D41), and pods end themselves after 250 minutes (D74) | `e2e/deploy.e2e.ts`, `e2e/journey.e2e.ts`, `reaper.test.ts` |
 | A crash of the runner leaves orphans | Deploys start over, and what no session owns is removed | `e2e/resilience.e2e.ts` |
 

@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import pg from "pg";
-import type { Browser } from "playwright";
+import type { Browser, Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { services } from "../tests/infra/config.ts";
 import { lines, openBrowser, openContext, typeCode } from "./browser.ts";
 import { type Instance, startInstance } from "./instance.ts";
-import { resourcesOf, routeOf } from "./stack.ts";
+import { docker, resourcesOf, routeOf } from "./stack.ts";
 
 const db = new pg.Client({ connectionString: services.databaseUrl });
 const redis = new Redis(services.redisUrl);
@@ -27,17 +27,22 @@ afterAll(async () => {
   await db.end();
 });
 
-it("from signing up to a preview that ends by itself, with the AI writing the app", async () => {
-  const page = await (await openContext(browser)).newPage();
+/** Signs up, and creates a project. */
+async function openBakery(page: Page): Promise<void> {
   await page.goto("/signup");
   await page.getByLabel("Name").fill("Ada");
   await page.getByLabel("Email").fill(`e2e-${randomUUID()}@example.com`);
-  await page.getByLabel("Password").fill(randomUUID());
+  await page.getByLabel("Password", { exact: true }).fill(randomUUID());
   await page.getByRole("button", { name: "Create account" }).click();
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByLabel("Name").fill("Bakery");
   await page.getByRole("button", { name: "Create" }).click();
   await lines(page).getByText("function").first().waitFor();
+}
+
+it("from signing up to a preview that ends by itself, with the AI writing the app", async () => {
+  const page = await (await openContext(browser)).newPage();
+  await openBakery(page);
   const projectId = /projects\/([^/?]+)/.exec(page.url())?.[1] ?? "";
 
   /** One turn of the conversation. Returns what the model wrote into the app: the time. */
@@ -58,7 +63,11 @@ it("from signing up to a preview that ends by itself, with the AI writing the ap
   expect(second).not.toBe(first);
   await vi.waitFor(async () => {
     expect(await page.getByText("I have updated the app.", { exact: true }).count()).toBe(2);
-    expect(await page.getByText("Saved as a new version.", { exact: true }).count()).toBe(2);
+    expect(await page.getByText("Updated src/App.tsx", { exact: true }).count()).toBe(2);
+    expect(await page.getByText("Committed snapshot v2", { exact: true }).count()).toBe(1);
+    expect(await page.getByText("Committed snapshot v3", { exact: true }).count()).toBe(1);
+    // Of the latest turn only, because it is not saved.
+    expect(await page.getByText("Thought", { exact: true }).count()).toBe(1);
   }, WAIT);
 
   const mine = `mine-${randomUUID()}`;
@@ -102,4 +111,35 @@ it("from signing up to a preview that ends by itself, with the AI writing the ap
   await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Delete project" }).click();
   await page.getByText("No projects yet").waitFor();
+});
+
+it("a message that thinks really builds the app, and repairs it before it is saved", async () => {
+  const sandboxes = async () =>
+    (await docker.listContainers({ all: true, filters: { label: ["forge.session"] } })).map(({ Id }) => Id).sort();
+  const before = await sandboxes();
+  const page = await (await openContext(browser)).newPage();
+  await openBakery(page);
+  await page.getByRole("button", { name: "Think · 3 left today" }).click();
+  await page.getByRole("textbox", { name: "Message" }).fill("Build a bakery [broken]");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("Building the app to check it…").waitFor();
+
+  // Two npm installs and builds, in sandboxes.
+  await page.getByText("Committed snapshot v2", { exact: true }).waitFor({ timeout: 150_000 });
+  await page.getByText("The app did not build", { exact: true }).waitFor();
+  await page.getByText("The app builds", { exact: true }).waitFor();
+  // Two steps, and two more for the fix, of 960 tokens each.
+  await page.getByText("3,840 tokens", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Think · 2 left today" }).waitFor();
+  const code = await lines(page).innerText();
+  expect(code).toMatch(/<p>\d{4}-/);
+  expect(code).not.toContain("notDefined");
+
+  // The same from the server.
+  await page.reload();
+  await page.getByText("The app builds", { exact: true }).waitFor();
+  await page.goto("/billing");
+  await page.getByText("3,840 of 1,000,000", { exact: true }).waitFor();
+  await page.getByText("1 of 3", { exact: true }).waitFor();
+  await vi.waitFor(async () => { expect(await sandboxes()).toEqual(before); }, WAIT);
 });

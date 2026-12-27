@@ -1,7 +1,7 @@
 import { DomainError } from "@forge/shared";
 import type { Prisma, UsageOutcome } from "../../generated/prisma/client.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
-import { dailyTokenLimit } from "./plans.ts";
+import { dailyThinkLimit, dailyTokenLimit } from "./plans.ts";
 
 /** Longer than any turn may run, so that only a crash leaves a reservation to expire. */
 export const RESERVATION_TTL_MS = 15 * 60_000;
@@ -52,6 +52,33 @@ export async function usedTokens(
   return Number(row?.used ?? 0);
 }
 
+/** Messages that thought on one UTC day. One that failed does not count, one under way does. */
+export function usedThinks(
+  db: Prisma.TransactionClient,
+  { userId, usageDate }: Pick<UsageQuery, "userId" | "usageDate">,
+): Promise<number> {
+  return db.usageLog.count({
+    where: { userId, usageDate, isThink: true, OR: [{ outcome: null }, { outcome: { not: "FAILED" } }] },
+  });
+}
+
+/** Needs the lock on the user, so that two at once cannot both take the last one. */
+async function requireThink(tx: Prisma.TransactionClient, userId: string, now: Date): Promise<void> {
+  const open = await tx.usageLog.count({
+    where: { userId, isThink: true, settledAt: null, expiresAt: { gt: now } },
+  });
+  if (open > 0) {
+    throw new DomainError("GENERATION_IN_PROGRESS", "Another Think message of yours is still running");
+  }
+  const limit = dailyThinkLimit(await tx.subscription.findUnique({ where: { userId } }));
+  if (limit !== null && (await usedThinks(tx, { userId, usageDate: now })) >= limit) {
+    throw new DomainError(
+      "QUOTA_EXCEEDED",
+      `You have used today's ${String(limit)} Think messages. Normal messages still work.`,
+    );
+  }
+}
+
 /** What is left of a day's limit. */
 async function remainingTokens(tx: Prisma.TransactionClient, query: UsageQuery): Promise<number> {
   const { userId } = query;
@@ -68,6 +95,7 @@ export async function reserveTokens(
     turnId: string;
     model: string;
     tokens: number;
+    isThink?: boolean;
   },
   now = new Date(),
 ): Promise<void> {
@@ -75,6 +103,7 @@ export async function reserveTokens(
   await prisma.$transaction(async (tx) => {
     await lockUser(tx, request.userId);
     const { userId, turnId } = request;
+    if (request.isThink) await requireThink(tx, userId, now);
     const remaining = await remainingTokens(tx, { userId, usageDate: now, exceptTurnId: turnId });
     if (tokens > remaining) throw quotaExceeded();
     await tx.usageLog.create({

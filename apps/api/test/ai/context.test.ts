@@ -1,3 +1,4 @@
+import { MAX_TURN_STEPS } from "@forge/shared";
 import { describe, expect, it } from "vitest";
 import { buildHistory, HISTORY_TOKENS, type PastTurn } from "../../src/modules/ai/context.ts";
 import { chat, startWorkspace } from "./helpers.ts";
@@ -44,6 +45,24 @@ describe("what the model is sent", () => {
     expect(model.doStreamCalls[0]?.maxOutputTokens).toBeGreaterThan(0);
   });
 
+  it("says how many steps there are, so that the model plans for them", async () => {
+    const model = scriptedModel(reply());
+    const { ada, project } = await startWorkspace(model);
+    await chat(ada, project.id);
+    expect(instructions(model.doStreamCalls[0])).toContain(`${String(MAX_TURN_STEPS)} steps`);
+  });
+
+  it("tells the next turn that the last one ran out of steps", async () => {
+    const steps = Array.from({ length: MAX_TURN_STEPS }, (_, i) => callTools([write(`src/${String(i)}.ts`, "x")]));
+    const model = scriptedModel(...steps, reply("Finished."), reply());
+    const { ada, project } = await startWorkspace(model);
+    await chat(ada, project.id, "Build it");
+    await chat(ada, project.id, "continue");
+    expect(conversation(model.doStreamCalls[MAX_TURN_STEPS])?.[1]?.[1]).toMatch(/src\/9\.ts.*ran out of steps/s);
+    await chat(ada, project.id, "Thanks");
+    expect(conversation(model.doStreamCalls[MAX_TURN_STEPS + 1])?.[3]).toEqual(["assistant", "Finished."]);
+  });
+
   it("never includes another project's conversation", async () => {
     const model = scriptedModel(reply());
     const { ada, project } = await startWorkspace(model);
@@ -60,6 +79,7 @@ describe("buildHistory", () => {
     assistant: `re: ${user}`,
     status: "COMPLETED",
     changedPaths: [],
+    ranOut: false,
     ...details,
   });
   const texts = (turns: PastTurn[]) => buildHistory(turns).map(({ content }) => content);

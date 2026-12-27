@@ -4,7 +4,7 @@ export const ROLE_NAMES: Record<ProjectRole, string> = { OWNER: "Owner", EDITOR:
 
 export function RoleBadge({ role }: { role: ProjectRole }) {
   return (
-    <span className="rounded-full border border-line bg-white px-2 py-0.5 text-xs text-ink-700">
+    <span className="shrink-0 rounded-full bg-fg/[0.07] px-2 py-0.5 text-[11px] font-medium text-fg-3">
       {ROLE_NAMES[role]}
     </span>
   );

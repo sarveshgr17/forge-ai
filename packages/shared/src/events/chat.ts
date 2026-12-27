@@ -1,20 +1,43 @@
 import { z } from "zod";
 import { errorDetailSchema } from "../errors.ts";
+import { aiToolNameSchema } from "../schemas/chat.ts";
 import { filePathSchema } from "../schemas/file.ts";
 import { snapshotVersionSchema } from "../schemas/snapshot.ts";
 
-export const aiToolNameSchema = z.enum(["read_files", "write_file", "delete_file", "list_files"]);
-export type AiToolName = z.infer<typeof aiToolNameSchema>;
+/** Counts the calls to the model within a turn, from 1. */
+const stepSchema = z.int().positive().optional();
 
 /** Frames of the chat stream: `event` is the SSE event name, `data` its JSON payload. */
 export const chatEventSchema = z.discriminatedUnion("event", [
   z.object({ event: z.literal("message"), data: z.object({ delta: z.string() }) }),
+  // A summary of what the model thinks. It is only shown, never saved.
+  z.object({ event: z.literal("reasoning"), data: z.object({ delta: z.string(), step: stepSchema }) }),
   z.object({
     event: z.literal("tool"),
     data: z.object({
       toolCallId: z.string().min(1),
       name: aiToolNameSchema,
       status: z.enum(["started", "completed", "failed"]),
+      step: stepSchema,
+      // Not checked, because a call that failed can have asked for anything. For display only.
+      paths: z.array(z.string()).optional(),
+    }),
+  }),
+  // Whether the app builds, in a turn that thinks. `step` is the last one before the check.
+  z.object({
+    event: z.literal("check"),
+    data: z.object({
+      status: z.enum(["started", "passed", "failed", "skipped"]),
+      step: z.int().positive(),
+    }),
+  }),
+  // What the turn cost. Sent once, when it is over.
+  z.object({
+    event: z.literal("usage"),
+    data: z.object({
+      tokens: z.int().nonnegative(),
+      /** A turn that thinks reached its token or time limit, so it may be unfinished. */
+      wasCutShort: z.boolean().optional(),
     }),
   }),
   z.object({

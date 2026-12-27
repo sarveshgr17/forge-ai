@@ -1,6 +1,6 @@
 import { billingRedirectSchema } from "@forge/shared";
 import { expect, it } from "vitest";
-import { DAILY_TOKEN_LIMIT } from "../../src/modules/billing/plans.ts";
+import { DAILY_THINK_LIMIT, DAILY_TOKEN_LIMIT } from "../../src/modules/billing/plans.ts";
 import { reserveTokens } from "../../src/modules/billing/quota.ts";
 import { type Actor, createActor, errorCode } from "../helpers.ts";
 import { billingOf, PRO_PRICE, startBilling } from "./stripe-fake.ts";
@@ -26,11 +26,11 @@ it("shows the caller's own plan and today's usage", async () => {
   const { app, ada } = await startBilling();
   const eve = await createActor(app);
   const request = { userId: ada.userId, projectId: null, turnId: crypto.randomUUID(), model: "m" };
-  await reserveTokens(app.prisma, { ...request, tokens: 1234 });
+  await reserveTokens(app.prisma, { ...request, tokens: 1234, isThink: true });
   expect(await billingOf(ada)).toEqual({
     isEnabled: true,
     subscription: { plan: "FREE", status: "ACTIVE", currentPeriodEnd: null, cancelAtPeriodEnd: false },
-    usage: { usedTokens: 1234, limitTokens: DAILY_TOKEN_LIMIT.FREE },
+    usage: { usedTokens: 1234, limitTokens: DAILY_TOKEN_LIMIT.FREE, think: { used: 1, limit: DAILY_THINK_LIMIT.FREE } },
   });
   expect((await billingOf(eve)).usage.usedTokens).toBe(0);
 });

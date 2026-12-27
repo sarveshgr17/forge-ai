@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkResultSchema,
   deployJobSchema,
+  MAX_CHECK_OUTPUT,
   previewRouteKey,
   previewRouteSchema,
   reportStatusSchema,
@@ -49,4 +51,14 @@ it("jobs and preview routes are validated", () => {
   const route = { sessionId, target: "http://forge-sandbox-1:5173" };
   expect(previewRouteSchema.parse(route)).toEqual(route);
   expect(previewRouteKey(slug)).toBe(`forge:preview:${slug}`);
+});
+
+describe("checkResultSchema", () => {
+  it("has output only if the app did not build, and not too much of it", () => {
+    expect(checkResultSchema.parse({ status: "passed" })).toEqual({ status: "passed" });
+    expect(checkResultSchema.safeParse({ status: "failed" }).success).toBe(false);
+    const failed = (length: number) => ({ status: "failed", output: "x".repeat(length) });
+    expect(checkResultSchema.safeParse(failed(MAX_CHECK_OUTPUT)).success).toBe(true);
+    expect(checkResultSchema.safeParse(failed(MAX_CHECK_OUTPUT + 1)).success).toBe(false);
+  });
 });

@@ -52,8 +52,14 @@ export interface Sandboxes {
 const URL_TTL_S = 120;
 
 const SLUG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
-const createSlug = () =>
+export const createSlug = (): string =>
   Array.from({ length: 24 }, () => SLUG_ALPHABET[randomInt(SLUG_ALPHABET.length)]).join("");
+
+/** For the runner, which has no access to storage of its own. */
+export const withUrls = (blobs: BlobStore, files: FileEntry[]): Promise<SandboxFile[]> =>
+  Promise.all(
+    files.map(async (file) => ({ ...file, url: await blobs.presignGet(file.sha256, URL_TTL_S) })),
+  );
 
 const notFound = () => new DomainError("NOT_FOUND", "Sandbox not found");
 
@@ -92,11 +98,6 @@ export function createSandboxes(
     if (!session || session.endedAt) throw notFound();
     return session;
   }
-
-  const withUrls = (files: FileEntry[]): Promise<SandboxFile[]> =>
-    Promise.all(
-      files.map(async (file) => ({ ...file, url: await blobs.presignGet(file.sha256, URL_TTL_S) })),
-    );
 
   /** Restarts the idle time. Does nothing if the session has ended meanwhile. */
   async function extend({ id, createdAt }: SandboxSession): Promise<void> {
@@ -204,7 +205,7 @@ export function createSandboxes(
     async files(sessionId) {
       const { projectId, snapshotId } = await requireLive(sessionId);
       const { files } = await getSnapshot(prisma, projectId, snapshotId);
-      return { snapshotId, files: await withUrls(files), deleted: [] };
+      return { snapshotId, files: await withUrls(blobs, files), deleted: [] };
     },
 
     async changes(sessionId) {
@@ -217,7 +218,7 @@ export function createSandboxes(
       const kept = new Set(head.files.map((file) => file.path));
       return {
         snapshotId: head.id,
-        files: await withUrls(head.files.filter((file) => old.get(file.path) !== file.sha256)),
+        files: await withUrls(blobs, head.files.filter((file) => old.get(file.path) !== file.sha256)),
         deleted: before.files.map((file) => file.path).filter((path) => !kept.has(path)),
       };
     },

@@ -1,55 +1,83 @@
 import type { Project } from "@forge/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ellipsis } from "lucide-react";
-import { useState } from "react";
+import { Ellipsis, ExternalLink, Link2, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { toast } from "sonner";
+import { usePin } from "../../app/prefs.tsx";
 import { useApi } from "../../app/services.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { Confirm } from "../../components/ui/Dialog.tsx";
-import { Menu, type MenuItem } from "../../components/ui/Menu.tsx";
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownItem,
+  DropdownSeparator,
+  DropdownTrigger,
+} from "../../components/ui/Dropdown.tsx";
 import { messageOf } from "../../lib/http.ts";
 import { keys } from "../../lib/query-keys.ts";
 import { MembersDialog } from "../members/MembersDialog.tsx";
+import { copyProjectLink } from "./link.ts";
 import { ProjectNameDialog } from "./ProjectNameDialog.tsx";
 
-/** What the user's role allows with the project itself. Nothing at all shows no menu. */
+/** What the user's role allows with the project itself. */
 export function ProjectMenu({
   project,
   hasMembers = false,
+  align = "end",
+  icon = <Ellipsis className="size-4" />,
   onGone,
 }: {
   project: Project;
   hasMembers?: boolean;
+  align?: "start" | "end";
+  icon?: ReactNode;
   /** Called once the project is deleted, or the user has left it. */
   onGone?: () => void;
 }) {
   const api = useApi();
   const queryClient = useQueryClient();
+  const { isPinned, togglePin } = usePin(project.id);
   const [open, setOpen] = useState<"rename" | "members" | "delete">();
   const close = () => { setOpen(undefined); };
   const remove = useMutation({
     mutationFn: () => api.request(`/api/projects/${project.id}`, { method: "DELETE" }),
     onSuccess: async () => {
+      toast.success(`Deleted “${project.name}”`);
       onGone?.();
       await queryClient.invalidateQueries({ queryKey: keys.projects });
     },
   });
   const isOwner = project.role === "OWNER";
-  const items: MenuItem[] = [
-    ...(isOwner ? [{ label: "Rename", onSelect: () => { setOpen("rename"); } }] : []),
-    ...(hasMembers ? [{ label: "Members", onSelect: () => { setOpen("members"); } }] : []),
-    ...(isOwner ? [{ label: "Delete", onSelect: () => { setOpen("delete"); }, isDanger: true }] : []),
-  ];
-  if (items.length === 0) return null;
+  const PinIcon = isPinned ? PinOff : Pin;
   return (
     <>
-      <Menu
-        trigger={
-          <Button look="quiet" className="px-2" aria-label={`Actions for ${project.name}`}>
-            <Ellipsis className="size-4" />
+      <Dropdown>
+        <DropdownTrigger asChild>
+          <Button look="quiet" size="icon-sm" className="rounded-lg text-fg-3" aria-label={`Actions for ${project.name}`}>
+            {icon}
           </Button>
-        }
-        items={items}
-      />
+        </DropdownTrigger>
+        <DropdownContent align={align} className="w-52">
+          <DropdownItem asChild>
+            <a href={`/projects/${project.id}`} target="_blank" rel="noreferrer">
+              <ExternalLink className="size-4" />Open in new tab
+            </a>
+          </DropdownItem>
+          <DropdownItem onSelect={togglePin}><PinIcon className="size-4" />{isPinned ? "Unpin" : "Pin"}</DropdownItem>
+          <DropdownItem onSelect={() => { void copyProjectLink(project.id); }}><Link2 className="size-4" />Copy link</DropdownItem>
+          {hasMembers && (
+            <DropdownItem onSelect={() => { setOpen("members"); }}><Users className="size-4" />Members</DropdownItem>
+          )}
+          {isOwner && (
+            <>
+              <DropdownSeparator />
+              <DropdownItem onSelect={() => { setOpen("rename"); }}><Pencil className="size-4" />Rename</DropdownItem>
+              <DropdownItem isDanger onSelect={() => { setOpen("delete"); }}><Trash2 className="size-4" />Delete</DropdownItem>
+            </>
+          )}
+        </DropdownContent>
+      </Dropdown>
       {open === "rename" && (
         <ProjectNameDialog title="Rename project" action="Rename" project={project} onClose={close} onDone={close} />
       )}

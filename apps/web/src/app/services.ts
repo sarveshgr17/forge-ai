@@ -1,7 +1,9 @@
 import type { User } from "@forge/shared";
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { toast } from "sonner";
 import type { Api } from "../lib/api.ts";
 import type { Auth, AuthState } from "../lib/auth.ts";
+import { messageOf } from "../lib/http.ts";
 
 export const ServicesContext = createContext<{ auth: Auth; api: Api } | undefined>(undefined);
 export const UserContext = createContext<User | undefined>(undefined);
@@ -25,4 +27,11 @@ export function useUser(): User {
   const user = useContext(UserContext);
   if (!user) throw new Error("This page is not behind the sign-in");
   return user;
+}
+
+export function useSignOut(): () => void {
+  const auth = useAuth();
+  return () => {
+    auth.logout().catch((error: unknown) => { toast.error(messageOf(error)); });
+  };
 }

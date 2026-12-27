@@ -131,7 +131,10 @@ it("a failed turn does not block the next one", async () => {
   );
   await chat(workspace.ada, workspace.project.id);
   const events = await chat(workspace.ada, workspace.project.id);
-  expect(events).toEqual([{ event: "message", data: { delta: "Better." } }]);
+  expect(events).toEqual([
+    { event: "message", data: { delta: "Better." } },
+    { event: "usage", data: { tokens: 120 } },
+  ]);
   const { messages } = await settled(workspace);
   expect(messages.map(({ seq, status }) => [seq, status])).toEqual([
     [1, "FAILED"], [2, "FAILED"], [3, "COMPLETED"], [4, "COMPLETED"],

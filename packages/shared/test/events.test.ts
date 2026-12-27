@@ -11,9 +11,16 @@ const overTheWire = (event: unknown): unknown => JSON.parse(JSON.stringify(event
 
 const chatEvents: ChatEvent[] = [
   { event: "message", data: { delta: "Hello\n\ndata: 👋" } },
+  { event: "reasoning", data: { delta: "**Plan**\n\nRead first." } },
+  { event: "reasoning", data: { delta: "Then write.", step: 2 } },
   { event: "tool", data: { toolCallId: "call_1", name: "write_file", status: "started" } },
   { event: "tool", data: { toolCallId: "call_1", name: "write_file", status: "completed" } },
   { event: "tool", data: { toolCallId: "call_2", name: "read_files", status: "failed" } },
+  // What a call that failed asked for can be anything.
+  { event: "tool", data: { toolCallId: "call_3", name: "write_file", status: "failed", step: 1, paths: ["../x"] } },
+  { event: "check", data: { status: "started", step: 3 } },
+  { event: "check", data: { status: "failed", step: 3 } },
+  { event: "usage", data: { tokens: 84_210 } },
   { event: "file", data: { action: "write", path: "src/App.tsx", content: "" } },
   { event: "file", data: { action: "delete", path: "src/old.ts" } },
   { event: "snapshot", data: { snapshotId: id, version: 2 } },
@@ -47,6 +54,9 @@ describe("chatEventSchema", () => {
     ["unknown error code", { event: "error", data: { code: "NOPE", message: "x" } }],
     ["unsafe file path", { event: "file", data: { action: "delete", path: "../x" } }],
     ["write without content", { event: "file", data: { action: "write", path: "a.ts" } }],
+    ["unknown check status", { event: "check", data: { status: "maybe", step: 1 } }],
+    ["negative usage", { event: "usage", data: { tokens: -1 } }],
+    ["step 0", { event: "reasoning", data: { delta: "x", step: 0 } }],
     ["version 0", { event: "snapshot", data: { snapshotId: id, version: 0 } }],
   ])("rejects %s", (_label, event) => {
     expect(chatEventSchema.safeParse(event).success).toBe(false);

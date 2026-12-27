@@ -1,3 +1,4 @@
+import type { ChatEvent } from "@forge/shared";
 import { describe, expect, it } from "vitest";
 import { createActor, errorCode, headOf, startApp, uniqueContent } from "../helpers.ts";
 import { chat, chatUrl, readContent, recordOf, startWorkspace } from "./helpers.ts";
@@ -19,24 +20,25 @@ describe("a turn that writes files", () => {
     expect(snapshots.map(({ version, source }) => [version, source])).toEqual([[1, "SEED"], [2, "AI"]]);
     const snapshotId = snapshots[1]?.id ?? "";
     const id = expect.any(String) as string;
-    const step = (name: string, status: string) => ({
+    const tool = (step: number, name: string, path: string, status: string) => ({
       event: "tool",
-      data: { toolCallId: id, name, status },
+      data: { toolCallId: id, name, status, step, paths: [path] },
     });
     // Both calls of the first step arrive before either of them runs.
     expect(events).toEqual([
       { event: "message", data: { delta: "On " } },
       { event: "message", data: { delta: "it." } },
-      step("write_file", "started"),
-      step("write_file", "started"),
+      tool(1, "write_file", "src/a.ts", "started"),
+      tool(1, "write_file", "src/b.ts", "started"),
       { event: "file", data: { action: "write", path: "src/a.ts", content: a } },
-      step("write_file", "completed"),
+      tool(1, "write_file", "src/a.ts", "completed"),
       { event: "file", data: { action: "write", path: "src/b.ts", content: b } },
-      step("write_file", "completed"),
-      step("delete_file", "started"),
+      tool(1, "write_file", "src/b.ts", "completed"),
+      tool(2, "delete_file", "src/App.tsx", "started"),
       { event: "file", data: { action: "delete", path: "src/App.tsx" } },
-      step("delete_file", "completed"),
+      tool(2, "delete_file", "src/App.tsx", "completed"),
       { event: "message", data: { delta: "\n\nFinished." } },
+      { event: "usage", data: { tokens: usage[0]?.chargedTokens } },
       { event: "snapshot", data: { snapshotId, version: 2 } },
     ]);
 
@@ -46,9 +48,9 @@ describe("a turn that writes files", () => {
     ]);
     expect(messages[0]?.turnId).toBe(messages[1]?.turnId);
     expect(messages[1]?.toolCalls).toEqual([
-      { name: "write_file", paths: ["src/a.ts"], status: "completed" },
-      { name: "write_file", paths: ["src/b.ts"], status: "completed" },
-      { name: "delete_file", paths: ["src/App.tsx"], status: "completed" },
+      { name: "write_file", paths: ["src/a.ts"], status: "completed", step: 1 },
+      { name: "write_file", paths: ["src/b.ts"], status: "completed", step: 1 },
+      { name: "delete_file", paths: ["src/App.tsx"], status: "completed", step: 2 },
     ]);
     expect(usage).toMatchObject([{ turnId: messages[0]?.turnId, outcome: "COMPLETED" }]);
 
@@ -77,6 +79,54 @@ describe("a turn that writes files", () => {
     expect(model.doStreamCalls).toHaveLength(10);
     expect(events.at(-1)?.event).toBe("snapshot");
     expect((await recordOf(workspace)).snapshots).toHaveLength(2);
+  });
+});
+
+describe("the paths of a tool call", () => {
+  const toolEvents = (events: ChatEvent[]) => events.flatMap(({ event, data }) => (event === "tool" ? [data] : []));
+
+  it("follow the start of a call whose arguments were still being written", async () => {
+    const input = JSON.stringify({ paths: ["index.html"] });
+    const model = scriptedModel(
+      () => [
+        { type: "tool-input-start", id: "c", toolName: "read_files" },
+        { type: "tool-input-delta", id: "c", delta: input },
+        { type: "tool-input-end", id: "c" },
+        { type: "tool-call", toolCallId: "c", toolName: "read_files", input },
+        finish("tool-calls"),
+      ],
+      reply(),
+    );
+    const { ada, project } = await startWorkspace(model);
+    const call = { toolCallId: "c", name: "read_files", step: 1 };
+    expect(toolEvents(await chat(ada, project.id))).toEqual([
+      { ...call, status: "started" },
+      { ...call, status: "started", paths: ["index.html"] },
+      { ...call, status: "completed", paths: ["index.html"] },
+    ]);
+  });
+
+  it("leave out files that could not be read", async () => {
+    const model = scriptedModel(
+      callTools([toolCall("read_files", { paths: ["index.html", "nope.ts"] })]),
+      callTools([toolCall("read_files", { paths: ["nope.ts"] })]),
+      reply(),
+    );
+    const workspace = await startWorkspace(model);
+    const ended = toolEvents(await chat(workspace.ada, workspace.project.id))
+      .filter(({ status }) => status === "completed");
+    expect(ended.map(({ paths }) => paths)).toEqual([["index.html"], []]);
+    expect((await recordOf(workspace)).messages[1]?.toolCalls).toMatchObject([{ paths: ["index.html"] }, { paths: [] }]);
+  });
+
+  it("are what the model asked for if the call failed", async () => {
+    const model = scriptedModel(callTools([write("../x.ts", "x"), toolCall("delete_file", { path: "nope.ts" })]), reply());
+    const { ada, project } = await startWorkspace(model);
+    const ended = toolEvents(await chat(ada, project.id)).filter(({ status }) => status !== "started");
+    expect(ended).toMatchObject([
+      { status: "failed", paths: ["../x.ts"] },
+      { status: "failed", paths: ["nope.ts"] },
+    ]);
   });
 });
 

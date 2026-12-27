@@ -89,6 +89,8 @@ const envSchema = z.object({
   SANDBOX_IDLE_TTL_MINUTES: z.coerce.number().positive().default(30),
   /** A sandbox ends after this long, however busy it is. */
   SANDBOX_MAX_LIFETIME_MINUTES: z.coerce.number().positive().default(240),
+  /** How long a message that thinks waits for the runner to build the app. */
+  CHECK_TIMEOUT_SECONDS: z.coerce.number().positive().default(120),
 }).superRefine((env, context) => {
   const refuse = (name: keyof typeof env, message: string) => {
     context.addIssue({ code: "custom", path: [name], message });
@@ -126,6 +128,7 @@ export interface Config {
   stripe: StripeConfig | null;
   queuePrefix: string;
   sandbox: SandboxSettings;
+  checkTimeoutMs: number;
 }
 
 /** Throws an error that names every invalid variable, but never its value. */
@@ -190,5 +193,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       idleTtlMs: data.SANDBOX_IDLE_TTL_MINUTES * 60_000,
       maxLifetimeMs: data.SANDBOX_MAX_LIFETIME_MINUTES * 60_000,
     },
+    checkTimeoutMs: data.CHECK_TIMEOUT_SECONDS * 1000,
   };
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ReportStatusInput, SandboxStatus } from "@forge/shared";
+import type { CheckResult, ReportStatusInput, SandboxStatus } from "@forge/shared";
 import { Redis } from "ioredis";
 import { pino } from "pino";
 import { onTestFinished } from "vitest";
@@ -41,6 +41,8 @@ interface FakeSession {
 /** The API's side of a session, in memory. apps/api tests the real one. */
 export function createFakeApi() {
   const sessions = new Map<string, FakeSession>();
+  const checks = new Set<string>();
+  const checkResults: CheckResult[] = [];
   const calls: string[] = [];
   const pending: { snapshotId: string; changes: FileChanges }[] = [];
   const end = (session: FakeSession, status: SandboxStatus) => {
@@ -87,12 +89,27 @@ export function createFakeApi() {
     },
     reconcile: (sessionIds) =>
       Promise.resolve(sessionIds.filter((id) => sessions.get(id)?.over !== false)),
+    checkFiles(checkId) {
+      const file = { path: "package.json", content: Buffer.from("{}") };
+      return Promise.resolve(checks.has(checkId) ? { files: [file], deleted: [] } : undefined);
+    },
+    reportCheck(_checkId, result) {
+      checkResults.push(result);
+      return Promise.resolve();
+    },
   };
 
   return {
     api,
     calls,
     pending,
+    checks,
+    checkResults,
+    addCheck(): SandboxSpec {
+      const spec = newSpec();
+      checks.add(spec.sessionId);
+      return spec;
+    },
     stop(sessionId: string) {
       const session = sessions.get(sessionId);
       if (session) end(session, "STOPPED");
@@ -130,6 +147,10 @@ export function createFakeProvider() {
     },
     sync: () => step("sync"),
     install: () => step("install"),
+    async build() {
+      await step("build");
+      return fake.buildOutput;
+    },
     start: () => step("start"),
     waitUntilReady: () => step("waitUntilReady"),
     async destroy(sessionId) {
@@ -138,15 +159,18 @@ export function createFakeProvider() {
     },
     list: () => Promise.resolve([...existing.values()]),
   };
-  return {
+  const fake = {
     provider,
     calls,
     existing,
+    /** Set it to make the build fail. */
+    buildOutput: undefined as string | undefined,
     failAt: (name: string, error: Error = new Error(`${name} failed`)) => { failures.set(name, error); },
     /** Runs `hook` in the middle of a step. */
     onStep: (name: string, hook: () => void) => { hooks.set(name, hook); },
     recover: () => { failures.clear(); },
   };
+  return fake;
 }
 
 export function createWorld() {

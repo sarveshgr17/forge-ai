@@ -10,6 +10,7 @@ import "monaco-editor/languages/definitions/xml/register.js";
 import "monaco-editor/languages/definitions/yaml/register.js";
 import { useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
+import { useTheme } from "../../app/theme.tsx";
 
 // Not all of Monaco: its TypeScript service alone is 12 MB, and without the project's packages
 // it could not check much.
@@ -18,15 +19,39 @@ globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 // Without its own language service, JSON has no highlighting. That of JavaScript fits.
 monaco.languages.register({ id: "javascript", extensions: [".json"] });
 
-monaco.editor.defineTheme("forge", {
+// The colours of brand/tokens.css. Monaco only takes hex.
+monaco.editor.defineTheme("forge-light", {
   base: "vs",
   inherit: true,
   rules: [],
   colors: {
     "editor.background": "#ffffff",
-    "editor.foreground": "#101b2d",
-    "editorLineNumber.foreground": "#93a1b8",
-    "editor.selectionBackground": "#d9e8fe",
+    "editor.foreground": "#2e2e2d",
+    "editorLineNumber.foreground": "#b4b4b1",
+    "editorLineNumber.activeForeground": "#636363",
+    "editorIndentGuide.background1": "#efeeea",
+    "editorIndentGuide.activeBackground1": "#d9d8d3",
+    "editor.selectionBackground": "#1f55f126",
+    "editorCursor.foreground": "#1f55f1",
+    "scrollbarSlider.background": "#00000014",
+    "scrollbarSlider.hoverBackground": "#00000026",
+  },
+});
+monaco.editor.defineTheme("forge-dark", {
+  base: "vs-dark",
+  inherit: true,
+  rules: [],
+  colors: {
+    "editor.background": "#272726",
+    "editor.foreground": "#e1e1e0",
+    "editorLineNumber.foreground": "#5a5a58",
+    "editorLineNumber.activeForeground": "#a6a6a4",
+    "editorIndentGuide.background1": "#343433",
+    "editorIndentGuide.activeBackground1": "#4a4a47",
+    "editor.selectionBackground": "#749df73d",
+    "editorCursor.foreground": "#749df7",
+    "scrollbarSlider.background": "#ffffff14",
+    "scrollbarSlider.hoverBackground": "#ffffff26",
   },
 });
 
@@ -42,6 +67,7 @@ export default function CodeEditor({
   isReadOnly: boolean;
   onChange: (value: string) => void;
 }) {
+  const { resolved } = useTheme();
   const container = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(undefined);
   /** True while we put text in ourselves, which is not an edit of the user's. */
@@ -53,10 +79,15 @@ export default function CodeEditor({
     if (!container.current) return;
     const created = monaco.editor.create(container.current, {
       model: null,
-      theme: "forge",
       automaticLayout: true,
       minimap: { enabled: false },
       fontSize: 13,
+      lineHeight: 21,
+      lineNumbersMinChars: 3,
+      padding: { top: 14, bottom: 14 },
+      renderLineHighlight: "none",
+      smoothScrolling: true,
+      overviewRulerLanes: 0,
       scrollBeyondLastLine: false,
       fixedOverflowWidgets: true,
     });
@@ -88,6 +119,8 @@ export default function CodeEditor({
   useEffect(() => {
     editor.current?.updateOptions({ readOnly: isReadOnly, ariaLabel: `Code of ${path}` });
   }, [path, isReadOnly]);
+
+  useEffect(() => { monaco.editor.setTheme(`forge-${resolved}`); }, [resolved]);
 
   return <div ref={container} className="h-full" />;
 }

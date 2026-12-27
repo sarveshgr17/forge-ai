@@ -1,26 +1,183 @@
 @import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Every colour is an oklch triplet with one value for light and one for dark, so components need no
+ * `dark:` variant for colour. The layers, from back to front: depth, canvas, surface.
+ */
+:root {
+  color-scheme: light;
+  --bg-depth: 95.49% 0 107;
+  --bg-primary: 98.51% 0 107;
+  --bg-secondary: 99.99% 0 107;
+  --bg-inverse: 14% 0 0;
+  --paper: 98.53% 0.0029 84.56;
+  --well: 97.25% 0.0067 97.35;
+
+  --heading: 22.21% 0 0;
+  --fg-primary: 18% 0 0;
+  --fg-secondary: 30% 0.001 107;
+  --fg-tertiary: 50% 0.001 107;
+  --fg-quaternary: 69% 0.001 107;
+  --fg-inverse: 98.51% 0 89.88;
+
+  --border: 92.4% 0.004 95;
+  --border-strong: 86% 0.004 95;
+  --ring-color: 40% 0 0;
+
+  --accent: 52.43% 0.2396 264.41;
+  --fg-accent: 43.93% 0.2138 264.41;
+  --destructive: 58.53% 0.2203 26.56;
+  --fg-destructive: 49.84% 0.197 26.56;
+  --positive: 54.42% 0.1689 138.23;
+  --attention: 76.15% 0.16 72;
+  --fg-attention: 49.84% 0.1068 72;
+
+  /* The backdrop, from its edge to its core. The edge is near the page colour, so text on it stays clear. */
+  --glow-1: #dbe6ff;
+  --glow-2: #c4b5fd;
+  --glow-3: #f9a8d4;
+  --glow-4: #fbc4b8;
+  --glow-highlight: #fbc4b8;
+
+  /* The small drawings of apps on project and template cards. No colour, so that the brand keeps it. */
+  --wire-window: #fdfdfc;
+  --wire-faint: #ebebe8;
+  --wire-block: #dcdcd8;
+  --wire-bar: #c6c6c2;
+  --wire-strong: #92928e;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-depth: 20.42% 0.002 107;
+  --bg-primary: 24.74% 0.002 107;
+  --bg-secondary: 27.2% 0.002 107;
+  --bg-inverse: 97% 0 0;
+  --paper: 20.42% 0.002 107;
+  --well: 27.2% 0.002 107;
+
+  --heading: 100% 0 0;
+  --fg-primary: 96% 0 0;
+  --fg-secondary: 90.95% 0.002 107;
+  --fg-tertiary: 72.34% 0.002 107;
+  --fg-quaternary: 56.74% 0.002 107;
+  --fg-inverse: 23.85% 0.004 106.68;
+
+  --border: 33% 0.004 107;
+  --border-strong: 41% 0.004 107;
+  --ring-color: 100% 0 0;
+
+  --accent: 58% 0.22 264.41;
+  --fg-accent: 70.62% 0.1391 264.41;
+  --destructive: 62% 0.21 26.56;
+  --fg-destructive: 76.15% 0.1564 26.56;
+  --positive: 58% 0.16 138.23;
+  --attention: 76.15% 0.16 72;
+  --fg-attention: 76.15% 0.16 72;
+
+  --glow-1: #141838;
+  --glow-2: #4f7df3;
+  --glow-3: #9b7bf7;
+  --glow-4: #f279a6;
+  --glow-highlight: #f8a599;
+
+  --wire-window: #2d2d2c;
+  --wire-faint: #383837;
+  --wire-block: #40403e;
+  --wire-bar: #4a4a48;
+  --wire-strong: #7c7c79;
+}
+
+/* Inline, so that a utility holds the variable above and follows the theme. */
+@theme inline {
+  --color-depth: oklch(var(--bg-depth));
+  --color-canvas: oklch(var(--bg-primary));
+  --color-surface: oklch(var(--bg-secondary));
+  --color-paper: oklch(var(--paper));
+  --color-well: oklch(var(--well));
+  --color-inverse: oklch(var(--bg-inverse));
+
+  --color-fg: oklch(var(--fg-primary));
+  --color-fg-heading: oklch(var(--heading));
+  --color-fg-2: oklch(var(--fg-secondary));
+  --color-fg-3: oklch(var(--fg-tertiary));
+  --color-fg-4: oklch(var(--fg-quaternary));
+  --color-fg-inverse: oklch(var(--fg-inverse));
+
+  --color-line: oklch(var(--border));
+  --color-line-strong: oklch(var(--border-strong));
+  --color-accent: oklch(var(--accent));
+  --color-accent-fg: oklch(var(--fg-accent));
+  --color-danger: oklch(var(--destructive));
+  --color-danger-fg: oklch(var(--fg-destructive));
+  --color-success: oklch(var(--positive));
+  --color-warning: oklch(var(--attention));
+  --color-warning-fg: oklch(var(--fg-attention));
+
+  --color-wire-window: var(--wire-window);
+  --color-wire-faint: var(--wire-faint);
+  --color-wire-block: var(--wire-block);
+  --color-wire-bar: var(--wire-bar);
+  --color-wire-strong: var(--wire-strong);
+
+  /* The colours of the brand. Gradients run from blue through violet to rose. */
+  --color-brand-deep: #3730a3;
+  --color-brand-blue: #4f7df3;
+  --color-brand-violet: #9b7bf7;
+  --color-brand-rose: #f279a6;
+  --color-brand-blush: #f8a599;
+  --color-brand-cream: #f7f2e7;
+
+  /* A thin ring and a short, soft drop, so that surfaces need no heavy shadows. */
+  --shadow-surface: 0 0 0 1px oklch(var(--ring-color) / 0.07), 0 1px 2px 0 oklch(0% 0 0 / 0.05);
+  --shadow-float:
+    0 0 0 1px oklch(var(--ring-color) / 0.08), 0 8px 24px -4px oklch(0% 0 0 / 0.12),
+    0 2px 6px -2px oklch(0% 0 0 / 0.06);
+  --shadow-prompt: 0 0 0 1px oklch(var(--ring-color) / 0.06), 0 12px 40px -12px oklch(0% 0 0 / 0.25);
+  --shadow-button: inset 0 1px 0 0 oklch(100% 0 0 / 0.12), inset 0 -1px 0 0 oklch(0% 0 0 / 0.2);
+}
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
 
-  --color-brand-50: #eef5ff;
-  --color-brand-100: #d9e8fe;
-  --color-brand-300: #5aa9f5;
-  --color-brand-600: #1d5fd8;
-  --color-brand-700: #184cae;
+  --radius-card: 26px;
+  --radius-prompt: 28px;
 
-  /* Neutrals with a little of the same blue. */
-  --color-ink-900: #101b2d;
-  --color-ink-700: #35445c;
-  --color-ink-500: #5a6a83;
-  --color-line: #d8e0eb;
-  --color-canvas: #f4f7fb;
+  --animate-fade-in: fade-in 0.15s ease-out;
+  --animate-pop-in: pop-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-up: slide-up 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+  --animate-slide-in: slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-marquee: marquee 60s linear infinite;
+  --animate-shimmer: shimmer 2.2s linear infinite;
+  --animate-caret: caret 1s steps(1) infinite;
 
-  --color-danger-50: #fdf0ef;
-  --color-danger-600: #b8322a;
-  --color-warn-50: #fff6e2;
-  --color-warn-700: #7d5000;
+  @keyframes fade-in {
+    from { opacity: 0; }
+  }
+  @keyframes pop-in {
+    from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  }
+  @keyframes slide-up {
+    from { opacity: 0; transform: translateY(8px); }
+  }
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateX(24px); }
+  }
+  @keyframes marquee {
+    to { transform: translateX(-50%); }
+  }
+  @keyframes shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+  }
+  @keyframes caret {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0; }
+  }
 }
 
 @layer base {
@@ -30,8 +187,13 @@
     height: 100%;
   }
 
+  html {
+    text-rendering: optimizeLegibility;
+  }
+
   body {
-    @apply bg-canvas font-sans text-sm text-ink-900 antialiased;
+    @apply bg-canvas font-sans text-sm text-fg antialiased;
+    font-feature-settings: "cv11", "ss03";
   }
 
   button:not(:disabled),
@@ -39,7 +201,121 @@
     cursor: pointer;
   }
 
+  ::selection {
+    background: oklch(var(--accent) / 0.25);
+  }
+
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-brand-600;
+    outline: 2px solid oklch(var(--accent) / 0.65);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: oklch(var(--fg-quaternary) / 0.45) transparent;
+  }
+}
+
+@layer components {
+  /* Two colours for each theme, which `duotone()` in brand/duotone.ts sets, and a fill made of them. */
+  .duotone {
+    --duotone-from: var(--duotone-light-from);
+    --duotone-to: var(--duotone-light-to);
+
+    @variant dark {
+      --duotone-from: var(--duotone-dark-from);
+      --duotone-to: var(--duotone-dark-to);
+    }
+  }
+  .duotone-fill {
+    background: linear-gradient(135deg, var(--duotone-from), var(--duotone-to));
+  }
+
+  /* Headlines. */
+  .display {
+    @apply font-semibold text-fg-heading;
+    letter-spacing: -0.04em;
+    line-height: 1;
+  }
+
+  .shimmer-text {
+    background: linear-gradient(
+      90deg,
+      oklch(var(--fg-quaternary)) 0%,
+      oklch(var(--fg-primary)) 50%,
+      oklch(var(--fg-quaternary)) 100%
+    );
+    background-size: 200% 100%;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* What the assistant says. */
+  .chat-prose > * + * {
+    margin-top: 0.6rem;
+  }
+  .chat-prose ul {
+    list-style: disc;
+    padding-left: 1.15rem;
+  }
+  .chat-prose ol {
+    list-style: decimal;
+    padding-left: 1.25rem;
+  }
+  .chat-prose li + li {
+    margin-top: 0.25rem;
+  }
+  .chat-prose code:not(pre code) {
+    @apply rounded-md bg-fg/[0.07] px-1.5 py-0.5 font-mono text-[0.85em];
+  }
+
+  /* One pixel wide, but easier to grab than that. */
+  .split-handle {
+    position: relative;
+    width: 1px;
+    background: oklch(var(--border));
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .split-handle::after {
+    content: "";
+    position: absolute;
+    inset: 0 -4px;
+  }
+  .split-handle:hover,
+  .split-handle:focus-visible,
+  .split-handle[data-dragging="true"] {
+    background: oklch(var(--accent) / 0.7);
+    box-shadow: 0 0 0 1px oklch(var(--accent) / 0.7);
+  }
+
+  .hero-drift {
+    animation: hero-drift 40s ease-in-out 1;
+  }
+  .marquee:hover .marquee-track,
+  .marquee:focus-within .marquee-track {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes hero-drift {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  25% { transform: translate(2.4%, -1.6%) scale(1.09); }
+  50% { transform: translate(-1.2%, 2%) scale(1.12); }
+  75% { transform: translate(-2.8%, -0.8%) scale(1.06); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .marquee-track,
+  .hero-drift {
+    animation: none !important;
   }
 }

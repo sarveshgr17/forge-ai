@@ -201,7 +201,7 @@ model ChatMessage {
   role       ChatRole
   status     TurnStatus
   content    String
-  toolCalls  Json? // assistant only: tool names, paths and outcomes, not file bodies
+  toolCalls  Json? // assistant only: tool names, paths, outcomes and steps, and build checks, not file bodies
   authorId   String?    @db.Uuid // null for assistant messages
   snapshotId String?    @db.Uuid // assistant only: snapshot this turn produced
   createdAt  DateTime   @default(now()) @db.Timestamptz(3)
@@ -230,6 +230,7 @@ model UsageLog {
   thinkingTokens   Int           @default(0)
   chargedTokens    Int           @default(0) // prompt + completion + thinking
   isEstimated      Boolean       @default(false)
+  isThink          Boolean       @default(false) // counts against the daily think messages
   outcome          UsageOutcome? // null while reserved
   expiresAt        DateTime      @db.Timestamptz(3)
   settledAt        DateTime?     @db.Timestamptz(3)

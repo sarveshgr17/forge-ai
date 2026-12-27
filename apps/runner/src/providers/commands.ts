@@ -7,6 +7,14 @@ export const PORT = 5173;
 
 const SYNC_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 4 * 60_000;
+const INSTALL_ATTEMPTS = 3;
+/**
+ * Not the app's fault, and likely to work the next time. The connection to the registry failed,
+ * as npm itself does not retry a download that breaks off. Or esbuild's installer ran a file
+ * that was still open for writing (ETXTBSY).
+ */
+const PASSING_ERROR = /\bETXTBSY\b|^npm error code (ECONNRESET|ECONNREFUSED|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|EAI_AGAIN|ENOTFOUND)$/m;
+const BUILD_TIMEOUT_MS = 90_000;
 const READY_TIMEOUT_MS = 60_000;
 
 /** How much of a command's output is kept for the logs. */
@@ -84,7 +92,7 @@ export function createCommands(
     hostOf: (sessionId: string) => string;
     installEnv?: Record<string, string>;
   },
-): Pick<SandboxProvider, "sync" | "install" | "start" | "waitUntilReady"> {
+): Pick<SandboxProvider, "sync" | "install" | "build" | "start" | "waitUntilReady"> {
   /**
    * Gives `input` to a command. `head` ends it: closing the input instead would depend on every
    * proxy on the way passing on a half-closed connection.
@@ -112,14 +120,29 @@ export function createCommands(
     async install(sessionId) {
       const env = { ...installEnv, npm_config_cache: "/tmp/npm-cache" };
       // `install` rather than `ci`: an edited package.json need not match the lockfile.
-      const script = "npm install --no-audit --no-fund --loglevel=error; s=$?; rm -rf /tmp/npm-cache; exit $s";
-      const options = { timeoutMs: INSTALL_TIMEOUT_MS, env };
-      const { exitCode, output } = await run(sessionId, ["sh", "-c", script], options).catch(
-        (cause: unknown) => {
+      const command = ["npm", "install", "--no-audit", "--no-fund", "--loglevel=error"];
+      const endsAt = Date.now() + INSTALL_TIMEOUT_MS;
+      for (let attempt = 1; ; attempt++) {
+        // The cache stays between attempts, so each goes on from what the last one downloaded.
+        const options = { timeoutMs: Math.max(1, endsAt - Date.now()), env };
+        const { exitCode, output } = await run(sessionId, command, options).catch((cause: unknown) => {
           throw new SandboxError("INSTALL_FAILED", "npm install did not finish", { cause });
-        },
-      );
-      if (exitCode !== 0) throw new SandboxError("INSTALL_FAILED", `npm install failed: ${output}`);
+        });
+        if (exitCode === 0) break;
+        const isPassing = PASSING_ERROR.test(output);
+        if (isPassing && attempt < INSTALL_ATTEMPTS) continue;
+        throw new SandboxError("INSTALL_FAILED", `npm install failed: ${output}`, isPassing ? {} : { output });
+      }
+      await run(sessionId, ["rm", "-rf", "/tmp/npm-cache"], { timeoutMs: 10_000 }); // it takes up memory
+    },
+
+    async build(sessionId) {
+      const options = { timeoutMs: BUILD_TIMEOUT_MS, env: { NO_COLOR: "1" } };
+      const { exitCode, output } = await run(sessionId, ["npm", "run", "build"], options);
+      if (exitCode === 0) return undefined;
+      // 128 and more: ended by a signal, usually because the sandbox ran out of memory.
+      if (exitCode === null || exitCode >= 128) throw new Error(`The build was killed: ${output}`);
+      return output;
     },
 
     async start(sessionId) {

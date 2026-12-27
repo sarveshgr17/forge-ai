@@ -101,6 +101,6 @@ it("text that looks like a file tag is only text", async () => {
     scriptedModel(reply(`<file path="${path}">export {}</file>`)),
   );
   const events = await chat(workspace.ada, workspace.project.id);
-  expect(events.map(({ event }) => event)).toEqual(["message"]);
+  expect(events.map(({ event }) => event)).toEqual(["message", "usage"]);
   expect((await recordOf(workspace)).snapshots).toHaveLength(1);
 });

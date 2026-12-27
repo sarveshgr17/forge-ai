@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { DAILY_TOKEN_LIMIT } from "../../src/modules/billing/plans.ts";
-import { extendReservation, reserveTokens, settleTokens } from "../../src/modules/billing/quota.ts";
+import { DAILY_THINK_LIMIT, DAILY_TOKEN_LIMIT } from "../../src/modules/billing/plans.ts";
+import { extendReservation, reserveTokens, settleTokens, usedThinks } from "../../src/modules/billing/quota.ts";
 import { sweepExpiredReservations } from "../../src/modules/billing/sweep.ts";
 import { chat, chatUrl, recordOf, startWorkspace } from "../ai/helpers.ts";
 import { callTools, gate, reply, scriptedModel, write } from "../ai/model.ts";
@@ -111,6 +111,66 @@ describe("reserveTokens", () => {
     const reservation = reserve(LIMIT + 1);
     if (larger) await reservation;
     else await expect(reservation).rejects.toMatchObject(exceeded);
+  });
+});
+
+describe("messages that think", () => {
+  const FREE = DAILY_THINK_LIMIT.FREE ?? Infinity;
+
+  async function startThinking() {
+    const { app, prisma, ada, projectId } = await start();
+    const reserve = async (now = NOON) => {
+      const turnId = randomUUID();
+      const request = { userId: ada.userId, projectId, turnId, model: "m", tokens: 1, isThink: true };
+      await reserveTokens(prisma, request, now);
+      return turnId;
+    };
+    const end = (turnId: string, outcome: "COMPLETED" | "ABORTED" | "FAILED") => {
+      const usage = { promptTokens: 1, completionTokens: 0, thinkingTokens: 0, isEstimated: false };
+      return settleTokens(prisma, turnId, { usage, outcome });
+    };
+    const used = () => usedThinks(prisma, { userId: ada.userId, usageDate: NOON });
+    return { app, prisma, ada, reserve, end, used };
+  }
+
+  it("are limited per day on FREE, also if they were stopped, until midnight UTC", async () => {
+    const { reserve, end, used } = await startThinking();
+    for (let i = 0; i < FREE; i++) await end(await reserve(), i % 2 === 0 ? "COMPLETED" : "ABORTED");
+    expect(await used()).toBe(FREE);
+    await expect(reserve()).rejects.toMatchObject({ ...exceeded, message: expect.stringContaining("Think") as string });
+    await reserve(new Date("2099-03-11T00:00:00.000Z"));
+  });
+
+  it("do not count if they failed", async () => {
+    const { reserve, end, used } = await startThinking();
+    for (let i = 0; i <= FREE; i++) await end(await reserve(), "FAILED");
+    expect(await used()).toBe(0);
+    await reserve();
+  });
+
+  it("run one at a time, so two at once cannot both take the last one", async () => {
+    const { reserve, end, used } = await startThinking();
+    for (let i = 1; i < FREE; i++) await end(await reserve(), "COMPLETED");
+    const results = await Promise.allSettled([reserve(), reserve(), reserve()]);
+    const refused = results.flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
+    expect(refused).toHaveLength(2);
+    for (const error of refused) expect(error).toMatchObject({ code: "GENERATION_IN_PROGRESS" });
+    expect(await used()).toBe(FREE);
+  });
+
+  it("do not use up normal messages, and the other way round", async () => {
+    const { prisma, ada, reserve, end } = await startThinking();
+    const normal = () =>
+      reserveTokens(prisma, { userId: ada.userId, projectId: null, turnId: randomUUID(), model: "m", tokens: 1 }, NOON);
+    for (let i = 0; i <= FREE; i++) await normal();
+    for (let i = 0; i < FREE; i++) await end(await reserve(), "COMPLETED");
+    await normal();
+  });
+
+  it("have no limit of their own on PRO", async () => {
+    const { prisma, ada, reserve, end } = await startThinking();
+    await prisma.subscription.update({ where: { userId: ada.userId }, data: { plan: "PRO" } });
+    for (let i = 0; i <= FREE; i++) await end(await reserve(), "COMPLETED");
   });
 });
 

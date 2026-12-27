@@ -21,6 +21,8 @@ const ROUTES = [
   ["POST", "/internal/sandboxes/:sessionId/expire"],
   ["POST", "/internal/sandboxes/reconcile"],
   ["POST", "/internal/sandboxes/:sessionId/activity"],
+  ["GET", "/internal/checks/:checkId/files"],
+  ["POST", "/internal/checks/:checkId/result"],
 ] as const;
 
 describe("the internal listener", () => {
@@ -28,7 +30,7 @@ describe("the internal listener", () => {
     const { app, internal, call } = await startWithProject();
     for (const [method, route] of ROUTES) {
       expect(internal.hasRoute({ method, url: route }), route).toBe(true);
-      const url = route.replace(":sessionId", randomUUID());
+      const url = route.replace(/:\w+/, randomUUID());
       const response = await app.inject({ method, url, ...(method === "POST" && { payload: {} }) });
       expect(response.statusCode, route).toBe(404);
     }

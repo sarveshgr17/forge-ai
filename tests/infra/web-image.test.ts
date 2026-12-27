@@ -8,9 +8,15 @@ const docker = new Docker();
 /** Stands in for the API. It answers with what it got, and remembers who hung up. */
 const STUB = `
   let aborted = 0;
+  let stream;
   require("node:http").createServer((q, s) => {
     if (q.url === "/api/aborted") return s.end(String(aborted));
+    if (q.url === "/api/next") {
+      stream.write("event: two\\ndata: {}\\n\\n");
+      return s.end();
+    }
     if (q.url === "/api/stream") {
+      stream = s;
       s.on("close", () => { if (!s.writableFinished) aborted++; });
       s.writeHead(200, { "content-type": "text/event-stream" });
       s.write("event: one\\ndata: {}\\n\\n");
@@ -157,8 +163,12 @@ it("passes on events as they come, and hangs up on the API when the browser does
   const connection = new AbortController();
   const start = Date.now();
   const response = await fetch(`http://127.0.0.1:${String(port)}/api/stream`, { signal: connection.signal });
-  const first = await response.body?.getReader().read();
-  expect(new TextDecoder().decode(first?.value as Uint8Array | undefined)).toBe("event: one\ndata: {}\n\n");
+  const reader = response.body?.getReader();
+  const next = async () => new TextDecoder().decode((await reader?.read())?.value as Uint8Array | undefined);
+  expect(await next()).toBe("event: one\ndata: {}\n\n");
+  // Later ones too, while the response goes on.
+  await send("/api/next");
+  expect(await next()).toBe("event: two\ndata: {}\n\n");
   expect(Date.now() - start).toBeLessThan(1000);
   expect((await send("/api/aborted")).body).toBe("0");
   connection.abort();

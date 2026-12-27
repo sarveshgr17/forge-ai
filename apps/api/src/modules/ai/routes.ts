@@ -5,8 +5,8 @@ import { listMessages } from "./messages.ts";
 import type { ChatModel } from "./model.ts";
 import { createChatService } from "./service.ts";
 
-export function registerChatRoutes(app: FastifyInstance, model: ChatModel | undefined): void {
-  const chat = createChatService(app);
+export function registerChatRoutes(app: FastifyInstance, model: ChatModel | undefined, checkTimeoutMs: number): void {
+  const chat = createChatService(app, checkTimeoutMs);
   // Before the server waits for open connections, because a turn holds one.
   app.addHook("preClose", () => chat.close());
 
@@ -18,7 +18,7 @@ export function registerChatRoutes(app: FastifyInstance, model: ChatModel | unde
     "/api/projects/:projectId/chat/stream",
     { config: { projectRole: "EDITOR", rateLimit: CHAT_RATE_LIMIT, isStream: true } },
     async (request, reply) => {
-      const { message } = chatRequestSchema.parse(request.body);
+      const { message, think = false } = chatRequestSchema.parse(request.body);
       if (!model) throw new DomainError("SERVICE_UNAVAILABLE", "AI chat is not set up on this server");
 
       const controller = new AbortController();
@@ -26,7 +26,7 @@ export function registerChatRoutes(app: FastifyInstance, model: ChatModel | unde
         if (!reply.raw.writableFinished) controller.abort(); // the client is gone
       });
       const { projectId, userId, log } = request;
-      const stream = await chat.start({ projectId, userId, message, model, controller, log });
+      const stream = await chat.start({ projectId, userId, message, think, model, controller, log });
       return reply
         .headers({
           "content-type": "text/event-stream; charset=utf-8",

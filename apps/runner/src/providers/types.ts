@@ -15,10 +15,17 @@ export interface FileChanges {
 export class SandboxError extends Error {
   override readonly name = "SandboxError";
   readonly code: SandboxErrorCode;
+  /** What the app's own command printed before it failed. None if the failure is ours. */
+  readonly output: string | undefined;
 
-  constructor(code: SandboxErrorCode, message: string, options?: ErrorOptions) {
+  constructor(
+    code: SandboxErrorCode,
+    message: string,
+    { output, ...options }: ErrorOptions & { output?: string } = {},
+  ) {
     super(message, options);
     this.code = code;
+    this.output = output;
   }
 }
 
@@ -41,6 +48,11 @@ export interface SandboxProvider {
   sync: (sessionId: string, changes: FileChanges) => Promise<void>;
   /** Rejects with INSTALL_FAILED. */
   install: (sessionId: string) => Promise<void>;
+  /**
+   * Runs the app's own build. Resolves to the end of its output if it failed, and to undefined
+   * if it did not. Rejects if it could not run to its end, which says nothing about the app.
+   */
+  build: (sessionId: string) => Promise<string | undefined>;
   /** Starts the dev server, without waiting for it. */
   start: (sessionId: string) => Promise<void>;
   /** Resolves when the app answers. Rejects with START_FAILED. */

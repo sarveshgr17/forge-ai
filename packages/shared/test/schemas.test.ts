@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatMessageSchema,
   chatRequestSchema,
   createProjectSchema,
+  dailyUsageSchema,
   listSnapshotsSchema,
   loginSchema,
+  MAX_THINK_STEPS,
+  MAX_TURN_STEPS,
+  ranOutOfSteps,
   saveFileSchema,
   signupSchema,
 } from "../src/index.ts";
@@ -81,6 +86,62 @@ describe("chatRequestSchema", () => {
 
   it.each(["a\0b", "\ud800"])("rejects text that cannot be stored: %j", (message) => {
     expect(chatRequestSchema.safeParse({ message }).success).toBe(false);
+  });
+});
+
+describe("chatMessageSchema", () => {
+  const id = "0193f0e0-7c00-7000-8000-000000000000";
+  const message = {
+    id, turnId: id, seq: 2, role: "ASSISTANT", status: "COMPLETED", content: "Done.",
+    authorId: null, snapshotId: id, createdAt: "2026-12-27T12:00:00.000Z",
+  };
+
+  it("accepts a message without its tool calls, as an older server sends it", () => {
+    expect(chatMessageSchema.parse(message)).toEqual(message);
+  });
+
+  it("accepts what a turn cost, and how its checks went", () => {
+    const full = { ...message, isThink: true, tokens: 84_210, checks: [{ status: "failed", step: 2 }, { status: "passed", step: 3 }] };
+    expect(chatMessageSchema.parse(full)).toEqual(full);
+  });
+
+  it("accepts tool calls with and without a step", () => {
+    const toolCalls = [
+      { name: "read_files", paths: ["a.ts"], status: "completed" },
+      { name: "write_file", paths: ["../x"], status: "failed", step: 2 },
+    ];
+    const full = { ...message, toolCalls, snapshotVersion: 2 };
+    expect(chatMessageSchema.parse(full)).toEqual(full);
+  });
+});
+
+describe("chatRequestSchema, thinking", () => {
+  it("is optional, so that older clients still work", () => {
+    expect(chatRequestSchema.parse({ message: "Hi" })).toEqual({ message: "Hi" });
+    expect(chatRequestSchema.parse({ message: "Hi", think: true }).think).toBe(true);
+    expect(chatRequestSchema.safeParse({ message: "Hi", think: "yes" }).success).toBe(false);
+  });
+});
+
+describe("ranOutOfSteps", () => {
+  it.each([
+    [MAX_TURN_STEPS - 1, false, false],
+    [MAX_TURN_STEPS, false, true],
+    [MAX_TURN_STEPS, true, false],
+    [MAX_THINK_STEPS, true, true],
+  ])("tools in step %i, thinking: %s -> %s", (step, isThink, expected) => {
+    expect(ranOutOfSteps([{ step: 1 }, { step }], isThink)).toBe(expected);
+  });
+
+  it("does not count calls without a step", () => {
+    expect(ranOutOfSteps([{}])).toBe(false);
+  });
+});
+
+describe("dailyUsageSchema", () => {
+  it.each([undefined, { used: 1, limit: 3 }, { used: 7, limit: null }])("accepts the think messages %j", (think) => {
+    const usage = { usedTokens: 1, limitTokens: 2, ...(think && { think }) };
+    expect(dailyUsageSchema.parse(usage)).toEqual(usage);
   });
 });
 

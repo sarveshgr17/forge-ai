@@ -13,8 +13,18 @@ afterEach(() => {
   expect(calls).toEqual([]);
 });
 
-// What Radix and the chat need, and jsdom lacks.
+// What the pages, Radix and the chat need, and jsdom lacks.
 if (typeof window !== "undefined") {
+  window.scrollTo = vi.fn();
+  // A light device that wants no animations.
+  window.matchMedia = (media) =>
+    Object.assign(new EventTarget(), {
+      media,
+      matches: media.includes("reduce"),
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }) as MediaQueryList;
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.hasPointerCapture = () => false;
   Element.prototype.releasePointerCapture = vi.fn();

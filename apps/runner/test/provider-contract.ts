@@ -140,6 +140,24 @@ export function describeProviderContract(name: string, createHarness: () => Harn
       });
     });
 
+    it("says what npm install printed if it refuses, for the check", async () => {
+      const sessionId = await createWith({ postinstall: "echo the-reason; exit 1" });
+      const error: unknown = await provider.install(sessionId).catch((cause: unknown) => cause);
+      expect(error).toMatchObject({ output: expect.stringContaining("the-reason") as string });
+    });
+
+    it("builds an app, or returns what the failed build printed", async () => {
+      const good = await createWith({ build: "echo fine" });
+      expect(await provider.build(good)).toBeUndefined();
+      const bad = await createWith({ build: "echo the-reason; exit 2" });
+      expect(await provider.build(bad)).toContain("the-reason");
+    });
+
+    it("rejects if the build was killed, which says nothing about the app", async () => {
+      const sessionId = await createWith({ build: "kill -9 $$" });
+      await expect(provider.build(sessionId)).rejects.toThrow("killed");
+    });
+
     it("rejects with START_FAILED when the app exits instead of serving", async () => {
       const sessionId = await createWith({ dev: "echo the-reason; exit 1" });
       await provider.start(sessionId);

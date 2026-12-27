@@ -36,8 +36,9 @@ Forge.ai is a multi-tenant AI full-stack web application builder where users des
 - `POST /api/projects/:id/chat/stream`: Requires EDIT permission. Validates message length (1–8,000 chars).
 - **Token Accounting:** Atomically reserves estimated daily token budget before calling Gemini; settles actual prompt + completion + thinking tokens on stream finish *or* client abort. Returns `429` when daily limit is reached.
 - **Multi-Turn Context:** Loads the last N turns (token-budgeted) + current file tree and sends them to Gemini via `streamText({ model, instructions, messages, tools, stopWhen: isStepCount(10) })`.
+- **Think (D94):** With `think: true` a turn thinks harder, may take 20 steps, and has the app built in a sandbox before it commits, with up to two tries to fix it (`event: check`). FREE: 3 a day. At most 300,000 tokens each. Every turn reports its cost (`event: usage`).
 - **Native Tools:** `read_files` (max 20 paths), `write_file`, `delete_file`, `list_files`.
-- **Atomic Persistence:** Tool writes stage into an in-memory turn changeset and stream typed SSE frames (`event: tool`, `event: file`, `event: message`, `event: error`) immediately. On turn completion, all staged changes + user/assistant messages commit in **one Postgres transaction** as a new `ProjectSnapshot` and emit `event: snapshot`.
+- **Atomic Persistence:** Tool writes stage into an in-memory turn changeset and stream typed SSE frames (`event: tool`, `event: file`, `event: message`, `event: reasoning`, `event: error`) immediately. On turn completion, all staged changes + user/assistant messages commit in **one Postgres transaction** as a new `ProjectSnapshot` and emit `event: snapshot`.
 
 ### 3.4 Async Preview Deploys & Automatic Reaping
 - `POST /api/projects/:id/deploy` (EDIT required): Enqueues a BullMQ `deploy` job and returns `{ jobId }` (`202 Accepted`).

@@ -1,5 +1,7 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { cn } from "../../lib/cn.ts";
+import { FileIcon, FolderIcon } from "./FileIcon.tsx";
 
 interface Folder {
   path: string;
@@ -25,7 +27,8 @@ function toTree(paths: string[]): Folder {
 }
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const ROW = "flex h-7 w-full items-center gap-1 rounded-md pr-2 text-left hover:bg-brand-50";
+const ROW =
+  "flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-[13px] text-fg-2 outline-none transition-colors hover:bg-fg/[0.06] focus-visible:ring-2 focus-visible:ring-accent/50";
 
 export function FileTree({
   paths,
@@ -52,17 +55,18 @@ export function FileTree({
     <ul>
       {[...folders].map(([name, folder]) => {
         const isOpen = !closed.has(folder.path);
-        const Chevron = isOpen ? ChevronDown : ChevronRight;
         return (
           <li key={folder.path}>
             <button
               type="button"
               aria-expanded={isOpen}
-              className={`${ROW} text-ink-700`}
-              style={{ paddingLeft: depth * 12 + 4 }}
+              className={ROW}
+              style={{ paddingLeft: depth * 14 + 6 }}
               onClick={() => { toggle(folder.path); }}
             >
-              <Chevron className="size-3.5 shrink-0" /><span className="truncate">{name}</span>
+              <ChevronRight className={cn("size-3.5 shrink-0 text-fg-4 transition-transform", isOpen && "rotate-90")} />
+              <FolderIcon isOpen={isOpen} />
+              <span className="truncate">{name}</span>
             </button>
             {isOpen && rows(folder, depth + 1)}
           </li>
@@ -77,12 +81,13 @@ export function FileTree({
               aria-label={path}
               aria-current={path === selected}
               title={path}
-              className={`${ROW} ${path === selected ? "bg-brand-100 font-medium text-brand-700" : ""}`}
-              style={{ paddingLeft: depth * 12 + 22 }}
+              className={cn(ROW, path === selected && "bg-fg/[0.09] font-medium text-fg-heading hover:bg-fg/[0.09]")}
+              style={{ paddingLeft: depth * 14 + 25 }}
               onClick={() => { onSelect(path); }}
             >
+              <FileIcon path={path} />
               <span className="min-w-0 flex-1 truncate">{nameOf(path)}</span>
-              {mark !== undefined && <span className="text-xs text-brand-600">{mark}</span>}
+              {mark !== undefined && <span className="text-[11px] text-warning-fg">{mark}</span>}
             </button>
           </li>
         );

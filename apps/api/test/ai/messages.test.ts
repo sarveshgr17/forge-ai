@@ -1,8 +1,8 @@
 import { chatMessageSchema } from "@forge/shared";
 import { expect, it } from "vitest";
 import { createActor, errorCode, setRole } from "../helpers.ts";
-import { chat, startWorkspace } from "./helpers.ts";
-import { callTools, reply, scriptedModel, write } from "./model.ts";
+import { chat, openChat, settled, startWorkspace } from "./helpers.ts";
+import { callTools, never, reply, scriptedModel, write } from "./model.ts";
 
 async function start() {
   const workspace = await startWorkspace(
@@ -42,6 +42,44 @@ it("returns the saved conversation, newest first, to any member", async () => {
   const viewer = await createActor(app);
   await setRole(app, project.id, viewer, "VIEWER");
   expect(await list("", viewer)).toEqual(messages);
+});
+
+it("says what the AI did in a turn, and which version came of it", async () => {
+  const { app, ada, project, list } = await start();
+  await chat(ada, project.id, "Make a file");
+  // As a row that a later or an earlier version has written.
+  await chat(ada, project.id, "Thanks");
+  const known = { name: "read_files", paths: ["a.ts"], status: "completed" };
+  await app.prisma.chatMessage.updateMany({
+    where: { projectId: project.id, seq: 4 },
+    data: { toolCalls: [{ name: "run_shell", paths: [], status: "completed" }, known] },
+  });
+
+  const viewer = await createActor(app);
+  await setRole(app, project.id, viewer, "VIEWER");
+  const [later, question, answer] = await list("", viewer);
+  expect(answer).toMatchObject({
+    toolCalls: [{ name: "write_file", paths: ["src/a.ts"], status: "completed", step: 1 }],
+    snapshotVersion: 2,
+  });
+  expect(later).toMatchObject({ toolCalls: [known], snapshotVersion: null });
+  expect(question).not.toHaveProperty("toolCalls");
+});
+
+it("a turn that was stopped has tool calls, but no version", async () => {
+  const workspace = await startWorkspace(
+    scriptedModel(callTools([write("half.ts", "x")]), async function* () { yield* []; await never(); }),
+  );
+  const stream = await openChat(workspace);
+  await stream.until(({ event, data }) => event === "tool" && data.status === "completed");
+  stream.drop();
+  await settled(workspace);
+  const response = await workspace.ada.send("GET", `/api/projects/${workspace.project.id}/messages`);
+  expect(chatMessageSchema.array().parse(response.json())[0]).toMatchObject({
+    status: "ABORTED",
+    toolCalls: [{ name: "write_file", paths: ["half.ts"] }],
+    snapshotVersion: null,
+  });
 });
 
 it("pages back with `before`", async () => {

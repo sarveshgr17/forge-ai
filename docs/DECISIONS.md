@@ -463,3 +463,51 @@ Such a path gets 400 by the same rule as the API's own guard (D23). Paths under 
 It has its own Nginx, and shares the images, database, queues and runner of Compose. The E2E files run one after another. If Docker does not open the host port of that Nginx, though it answers inside its container, another one is started, three at most.
 
 **Why:** `docker compose up` stays all that the tests need, and they cannot spend money, whatever key is in `.env`. The tests also know this API's signing key, which forging tokens properly takes, and can kill it. `resilience.e2e.ts` kills the runner that all files use, so they cannot run side by side. Docker Desktop once left such a port closed for a minute. Waiting longer would not have helped, and trying again whatever the reason would hide an Nginx that is broken.
+
+## D88: How a user has arranged the app is kept in memory, and lost on a reload
+
+This is the theme, pinned and recently viewed projects, the sidebar, the list view and the width of the chat. The theme follows the device until the user picks another.
+
+**Why:** `localStorage` and `sessionStorage` are banned in the web app, so that no token ever ends up there, and an exception for harmless values would weaken the lint rule that makes sure of it. The end-to-end tests also check that the refresh cookie is the only one. To make these last, they belong in the API, per user.
+
+## D89: A prompt travels from the landing page to the chat in the router's state
+
+A visitor can type it before they have an account. Sign-up hands it on, the dashboard creates the project, and the workspace sends it as the first message. Each page takes it out of the history before it acts.
+
+**Why:** It needs no storage and no endpoint for prompts of strangers, and a reload cannot create a second project or spend tokens twice. The cost is that a visitor who closes the tab before signing up loses it.
+
+## D90: The web app offers no link that opens a preview in a tab of its own
+
+**Why:** The code in a preview is not trusted. In the workspace, the `sandbox` of its frame keeps it from moving the user's tab elsewhere, or from opening pop-ups. A tab of its own would have none of that.
+
+## D91: The look is a warm neutral with a colour gradient, not the cool blue of SPEC
+
+Blue remains the colour of what is selected. The mark is an F shaped like a hearth with an ember in it. Its gradient, and nearly all others, run from periwinkle blue through lavender to rose, and the ember is blush. Only the backdrop, the mark and a few accents have a gradient; buttons, inputs and page backgrounds have none. The backdrop has its own set for each theme (`--glow-*`): pale at the edge on light, dark at the edge on dark, because the headline is over that edge. All colours are in `brand/tokens.css`, for light and dark.
+
+An avatar is one flat colour, picked by the email, so an account looks the same everywhere and in both themes. Project thumbnails and template drawings are neutral, stone on light and smoked charcoal on dark, with shapes in greys (`--wire-*`), so that they do not compete with the brand. Their backgrounds have a pair for each theme, kept next to what it belongs to, and `brand/duotone.ts` hands both pairs to CSS, which picks one. Surfaces that are dark in both themes, such as the footer, have the class `dark`, so they use the dark theme's tokens. The closing banner of the landing page has it on its backdrop only, because the prompt box in it follows the theme.
+
+**Why:** The owner of the project asked for this design after SPEC was written.
+
+## D92: The AI's thinking is shown while a turn runs, and never saved
+
+Gemini's thought summaries stream as `reasoning` events. They are not stored, logged, or included in later turns' history. Tool names, paths and steps are saved, so the rest of the timeline survives a reload.
+
+**Why:** Summaries help users follow a turn, but are not part of the answer, and saving them would keep text that nobody reviewed. The costs: thinking is gone after a reload; the time-to-first-token metric now counts the first thought, so it drops without replies being faster; and an interrupted step's thinking is estimated from its summary, which is shorter than what Google bills.
+
+## D93: A turn that ends at the step limit is saved, and the user and the model are told
+
+The model is told the limit and asked to do several things in a step. If the last allowed step still used tools, the chat says that the work may be unfinished, and so does the history of the next turn. This is worked out from the `step` of the saved tool calls, so older turns, which have none, show nothing.
+
+**Why:** The work is kept (D33), but it looked like a success: an app whose new components were never connected showed only the starter page. The limit stays at 10, because more steps cost more tokens. It is not stored as a status of its own, which would take a migration; the cost is that turns saved before a change of the limit are judged by the new one.
+
+## D94: In a message that thinks, the server builds the app before it is saved
+
+Think is a choice per message. The model then thinks harder (`reasoning: "high"`) and may take 20 steps. When it finishes and files have changed, the API stores them without a snapshot, and the runner runs `npm install` and `npm run build` in a sandbox that lives only for this. If that fails, the model gets the last 4,000 characters of the output and up to two tries to fix it. All of it is one turn: one snapshot, one reservation, one charge.
+
+- FREE has 3 of these messages a UTC day, PRO any number, and each user one at a time. One that fails does not count; one that is stopped does.
+- One may use 300,000 tokens, the reserve for its next step included. No fix starts after 6 minutes, and none goes on after 8, because the turn ends at 10.
+- If the app still does not build, or a limit is reached, the work is saved with a warning, and the next turn is told. If the provider fails during a fix, the turn fails and nothing is saved, as in D33.
+- If no runner answers in 2 minutes (`CHECK_TIMEOUT_SECONDS`), or our side fails, the work is saved as not checked. A connection to npm that drops three times is on our side too.
+- A check lives in Redis for as long as somebody waits for it. It has no `SandboxSession`, no route, and does not count towards the 2 previews. The runner does two at once, in a queue of their own.
+
+**Why:** If checking were a tool, the model could skip it, and deciding would cost tokens. The build costs none, but fixes do, so the user decides, and every reply shows what it cost. Broken work is saved because the user has paid for it and can go on from there; it can also be rolled back. The costs: a check takes about as long as starting a preview, and it needs capacity for two more sandboxes on each runner. It finds what stops a build, and not a page that is blank or a button that does nothing.

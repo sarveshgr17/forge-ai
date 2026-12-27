@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { errorCode, headOf, uniqueContent } from "../helpers.ts";
 import { chat, openChat, recordOf, settled, startWorkspace } from "./helpers.ts";
-import { callTools, finish, never, type Part, reply, scriptedModel, type Step, text, toolCall, write } from "./model.ts";
+import { callTools, finish, never, type Part, reasoning, reply, scriptedModel, type Step, text, toolCall, write } from "./model.ts";
 
 /** Sends its parts, and then nothing more. */
 const hangAfter =
@@ -41,6 +41,24 @@ describe("when the client disconnects", () => {
     }, 5000);
     expect((await chat(ada, project.id)).at(0)?.event).toBe("message");
     expect((await headOf(ada, project.id)).id).toBe(project.headSnapshotId);
+  });
+
+  it("while it thinks: counts the summary as thinking, and saves none of it", async () => {
+    const model = scriptedModel(
+      callTools([write("half.ts", uniqueContent())], { input: 1000, output: 50, thinking: 20 }),
+      hangAfter(reasoning("x".repeat(300))),
+    );
+    const workspace = await startWorkspace(model);
+    const stream = await openChat(workspace);
+    await stream.until(({ event }) => event === "reasoning");
+    stream.drop();
+
+    const { messages, usage, snapshots } = await settled(workspace);
+    expect(snapshots).toHaveLength(1);
+    expect(messages).toMatchObject([{ status: "ABORTED" }, { status: "ABORTED", content: "", snapshotId: null }]);
+    expect(usage).toMatchObject([
+      { outcome: "ABORTED", isEstimated: true, completionTokens: 30, thinkingTokens: 120 },
+    ]);
   });
 
   it("during a tool call", async () => {

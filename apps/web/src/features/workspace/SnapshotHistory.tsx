@@ -1,5 +1,6 @@
 import { type Snapshot, snapshotSchema, type SnapshotSource } from "@forge/shared";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { type LucideIcon, PencilLine, RotateCcw, Sparkles, Sprout } from "lucide-react";
 import { useApi } from "../../app/services.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { Dialog } from "../../components/ui/Dialog.tsx";
@@ -16,7 +17,13 @@ const SOURCES: Record<SnapshotSource, string> = {
   MANUAL: "Edit",
   RESTORE: "Restored",
 };
+const ICONS: Record<SnapshotSource, LucideIcon> = { SEED: Sprout, AI: Sparkles, MANUAL: PencilLine, RESTORE: RotateCcw };
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function SourceIcon({ source }: { source: SnapshotSource }) {
+  const Icon = ICONS[source];
+  return <Icon className="size-4" />;
+}
 
 function restoreError(error: Error): string {
   if (hasCode(error, "STALE_SNAPSHOT")) {
@@ -80,18 +87,22 @@ export function SnapshotHistory({
       {snapshots.error && !snapshots.data && (
         <LoadError message={messageOf(snapshots.error)} onRetry={() => { void snapshots.refetch(); }} />
       )}
-      <ol className="divide-y divide-line">
+      <ol className="-mx-2 flex flex-col">
         {all.map((snapshot) => (
-          <li key={snapshot.id} className="flex items-center gap-3 py-3">
+          <li key={snapshot.id} className="flex items-center gap-3 rounded-xl px-2 py-2.5 transition-colors hover:bg-fg/[0.04]">
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-fg/[0.06] text-fg-3">
+              <SourceIcon source={snapshot.source} />
+            </span>
             <div className="min-w-0 flex-1">
-              <p className="font-medium">{`Version ${String(snapshot.version)}`}</p>
-              <p className="mt-0.5 text-ink-500">{describe(snapshot)}</p>
+              <p className="font-medium text-fg-heading">{`Version ${String(snapshot.version)}`}</p>
+              <p className="mt-0.5 text-xs text-fg-3">{describe(snapshot)}</p>
             </div>
             {snapshot.id === headId ? (
-              <span className="rounded-full bg-brand-100 px-2 py-0.5 text-xs font-medium text-brand-700">Current</span>
+              <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent-fg">Current</span>
             ) : (
               canRestore && (
                 <Button
+                  size="sm"
                   aria-label={`Restore version ${String(snapshot.version)}`}
                   disabled={restore.isPending}
                   onClick={() => { restore.mutate(snapshot.id); }}
@@ -105,6 +116,7 @@ export function SnapshotHistory({
       </ol>
       {snapshots.hasNextPage && (
         <Button
+          size="sm"
           className="mt-3"
           disabled={snapshots.isFetchingNextPage}
           onClick={() => { void snapshots.fetchNextPage(); }}

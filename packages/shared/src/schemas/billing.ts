@@ -27,6 +27,10 @@ export type Subscription = z.infer<typeof subscriptionSchema>;
 export const dailyUsageSchema = z.object({
   usedTokens: z.int().nonnegative(),
   limitTokens: z.int().positive(),
+  /** Messages that think. There is no limit if it is null. */
+  think: z
+    .object({ used: z.int().nonnegative(), limit: z.int().nonnegative().nullable() })
+    .optional(),
 });
 export type DailyUsage = z.infer<typeof dailyUsageSchema>;
 

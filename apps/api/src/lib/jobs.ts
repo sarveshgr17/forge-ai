@@ -1,4 +1,4 @@
-import { type DeployJob, QUEUES, type SandboxJob, type SyncJob } from "@forge/shared";
+import { type CheckJob, type DeployJob, QUEUES, type SandboxJob, type SyncJob } from "@forge/shared";
 import { carrierOf } from "@forge/telemetry";
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
@@ -13,6 +13,8 @@ export interface Jobs {
   remove: (data: SandboxJob) => Promise<void>;
   /** Brings a sandbox up to date with the project's head. */
   sync: (data: SyncJob) => Promise<void>;
+  /** Builds an app that is not saved yet. */
+  check: (data: CheckJob) => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -34,6 +36,7 @@ export function createJobs(redis: Redis, prefix: string, onError: (error: Error)
   const deploys = open<DeployJob>(QUEUES.deploy);
   const syncs = open<SyncJob>(QUEUES.sync);
   const reaps = open<SandboxJob>(QUEUES.reap);
+  const checks = open<CheckJob>(QUEUES.check);
   const retry = { attempts: 5, backoff: { type: "exponential", delay: 2000 } };
 
   return {
@@ -53,8 +56,12 @@ export function createJobs(redis: Redis, prefix: string, onError: (error: Error)
       const deduplication = { id: data.sessionId, keepLastIfActive: true };
       await syncs.add("sync", { ...data, trace: carrierOf() }, { ...retry, attempts: 3, deduplication });
     },
+    async check(data) {
+      // One attempt, because somebody is waiting for it.
+      await checks.add("check", { ...data, trace: carrierOf() }, { jobId: data.checkId });
+    },
     async close() {
-      await Promise.all([deploys.close(), syncs.close(), reaps.close()]);
+      await Promise.all([checks.close(), deploys.close(), syncs.close(), reaps.close()]);
     },
   };
 }

@@ -1,22 +1,33 @@
 import type { Project, SnapshotDetail } from "@forge/shared";
-import { History, Users } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { useEffect, useState } from "react";
-import { Link, useBlocker, useNavigate, useParams } from "react-router";
-import { AccountMenu } from "../../app/AppShell.tsx";
-import { LogoMark } from "../../brand/Logo.tsx";
-import { Button } from "../../components/ui/Button.tsx";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { Link, useBlocker, useLocation, useNavigate, useParams } from "react-router";
+import { usePrefs } from "../../app/prefs.tsx";
+import { BRAND } from "../../brand/brand.ts";
+import { buttonLook } from "../../components/ui/Button.tsx";
 import { Confirm } from "../../components/ui/Dialog.tsx";
-import { LoadError, Loading } from "../../components/ui/Notice.tsx";
+import { LoadError } from "../../components/ui/Notice.tsx";
+import { Skeleton } from "../../components/ui/Skeleton.tsx";
+import { cn } from "../../lib/cn.ts";
 import { messageOf } from "../../lib/http.ts";
 import { MembersDialog } from "../members/MembersDialog.tsx";
-import { ProjectMenu } from "../projects/ProjectMenu.tsx";
-import { RoleBadge } from "../projects/RoleBadge.tsx";
+import type { PromptState } from "../projects/prompt.ts";
 import { ChatPanel } from "./ChatPanel.tsx";
 import { CodePanel } from "./CodePanel.tsx";
 import { PreviewPanel } from "./PreviewPanel.tsx";
 import { useHead, useProject } from "./queries.ts";
 import { SnapshotHistory } from "./SnapshotHistory.tsx";
+import { TopBar, type View } from "./TopBar.tsx";
+import { useDeploy } from "./useDeploy.ts";
 import { useDrafts } from "./useDrafts.ts";
 import { useGeneration } from "./useGeneration.ts";
 
@@ -48,51 +59,156 @@ function LeaveGuard({ hasDrafts, isRunning }: { hasDrafts: boolean; isRunning: b
   );
 }
 
-const TAB =
-  "h-8 rounded-md px-3 max-sm:px-2 font-medium text-ink-700 hover:text-ink-900 data-[state=active]:bg-brand-100 data-[state=active]:text-brand-700";
+const MIN_CHAT = 320;
+const MAX_CHAT = 760;
+const MIN_WORK = 380;
+
+/** Between the chat and the rest. Moves with the pointer, and with the arrow keys. */
+function Splitter({ row, isDragging, onDrag }: {
+  row: RefObject<HTMLDivElement>;
+  isDragging: boolean;
+  onDrag: (isDragging: boolean) => void;
+}) {
+  const { prefs: { chatWidth }, update } = usePrefs();
+  const resize = (width: number) => {
+    const most = Math.min(MAX_CHAT, (row.current?.clientWidth ?? Infinity) - MIN_WORK);
+    update(() => ({ chatWidth: Math.round(Math.max(MIN_CHAT, Math.min(width, most))) }));
+  };
+  const stop = () => { onDrag(false); };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the chat"
+      aria-valuemin={MIN_CHAT}
+      aria-valuemax={MAX_CHAT}
+      aria-valuenow={chatWidth}
+      tabIndex={0}
+      data-dragging={isDragging}
+      onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        onDrag(true);
+      }}
+      onPointerMove={({ clientX }) => {
+        if (isDragging) resize(clientX - (row.current?.getBoundingClientRect().left ?? 0));
+      }}
+      onLostPointerCapture={stop}
+      onKeyDown={(event: KeyboardEvent) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const step = event.shiftKey ? 48 : 16;
+        resize(chatWidth + (event.key === "ArrowRight" ? step : -step));
+      }}
+      className="split-handle outline-none max-md:hidden"
+    />
+  );
+}
+
 const PANEL = "min-h-0 flex-1 data-[state=inactive]:hidden";
+const PANES = { chat: "Chat", work: "Workspace" };
+type Pane = keyof typeof PANES;
 
 function Panels({ project, head }: { project: Project; head: SnapshotDetail }) {
   const navigate = useNavigate();
+  const { state } = useLocation() as { state: PromptState | null };
+  const { prefs: { chatWidth } } = usePrefs();
   const generation = useGeneration(project.id);
   const drafts = useDrafts();
-  const [tab, setTab] = useState("code");
-  // From the first look on. An open preview keeps its sandbox alive, so not before.
-  const [hasPreview, setHasPreview] = useState(false);
+  const deploy = useDeploy(project.id);
+  const [view, setView] = useState<View>("code");
+  const [selected, setSelected] = useState("src/App.tsx");
+  /** What small screens show. Larger ones have room for both. */
+  const [pane, setPane] = useState<Pane>("chat");
+  const [isDragging, setIsDragging] = useState(false);
+  /**
+   * The head that the preview is taken to show. Set from the first look on: an open preview keeps
+   * its sandbox alive, so it is not opened before.
+   */
+  const [previewedId, setPreviewedId] = useState<string>();
   const [open, setOpen] = useState<"history" | "members">();
+  const row = useRef<HTMLDivElement>(null);
   const close = () => { setOpen(undefined); };
-  const goHome = () => { void navigate("/"); };
+  const goHome = () => { void navigate("/dashboard"); };
   const canEdit = project.role !== "VIEWER";
+
+  const show = (next: View) => {
+    setView(next);
+    setPane("work");
+    if (next === "preview") setPreviewedId((before) => before ?? head.id);
+  };
+  const run = () => {
+    show("preview");
+    setPreviewedId(head.id);
+    void deploy.start();
+  };
+  const isDeploying = deploy.state.status !== "idle";
+  // Manual edits are pushed to the sandbox, along with everything before them. Others are not (D45).
+  const isBehind = head.id !== previewedId && (head.source === "AI" || head.source === "RESTORE");
+  useEffect(() => {
+    const before = document.title;
+    document.title = `${project.name} · ${BRAND}`;
+    return () => { document.title = before; };
+  }, [project.name]);
+  /** The prompt is sent once, and not again after a reload. */
+  const forgetPrompt = useCallback(() => {
+    void navigate(`/projects/${project.id}`, { replace: true, state: null });
+  }, [navigate, project.id]);
 
   return (
     <Tabs.Root
-      value={tab}
-      onValueChange={(next) => {
-        setTab(next);
-        if (next === "preview") setHasPreview(true);
-      }}
-      className="flex h-full flex-col bg-white"
+      value={view}
+      onValueChange={(next) => { show(next === "preview" ? "preview" : "code"); }}
+      className="flex h-svh flex-col bg-canvas"
     >
-      <header className="flex h-13 shrink-0 items-center gap-2 border-b border-line px-3 max-sm:gap-0 max-sm:px-1">
-        <Link to="/" aria-label="All projects" className="rounded-md p-1.5 hover:bg-brand-50"><LogoMark className="size-6" /></Link>
-        <h1 className="min-w-0 truncate font-semibold">{project.name}</h1>
-        <span className="max-sm:hidden"><RoleBadge role={project.role} /></span>
-        <ProjectMenu project={project} onGone={goHome} />
-        <Tabs.List aria-label="View" className="mx-auto flex gap-1">
-          <Tabs.Trigger value="code" className={TAB}>Code</Tabs.Trigger>
-          <Tabs.Trigger value="preview" className={TAB}>Preview</Tabs.Trigger>
-        </Tabs.List>
-        <Button look="quiet" aria-label="History" className="max-md:px-2" onClick={() => { setOpen("history"); }}>
-          <History className="size-4" /><span className="max-md:hidden">History</span>
-        </Button>
-        <Button look="quiet" aria-label="Members" className="max-md:px-2" onClick={() => { setOpen("members"); }}>
-          <Users className="size-4" /><span className="max-md:hidden">Members</span>
-        </Button>
-        <AccountMenu />
-      </header>
-      <div className="flex min-h-0 flex-1 flex-col-reverse lg:flex-row">
-        <ChatPanel projectId={project.id} generation={generation} canEdit={canEdit} />
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <TopBar
+        project={project}
+        isGenerating={generation.isRunning}
+        isDeploying={isDeploying}
+        // The preview has a button of its own.
+        onRun={canEdit && view === "code" ? run : undefined}
+        onHistory={() => { setOpen("history"); }}
+        onMembers={() => { setOpen("members"); }}
+        onGone={goHome}
+      />
+      <div role="group" aria-label="Panel" className="flex shrink-0 border-b border-line md:hidden">
+        {(Object.keys(PANES) as Pane[]).map((one) => (
+          <button
+            key={one}
+            type="button"
+            aria-pressed={pane === one}
+            onClick={() => { setPane(one); }}
+            className="h-10 flex-1 border-b-2 border-transparent text-fg-3 aria-pressed:border-fg aria-pressed:text-fg-heading"
+          >
+            {PANES[one]}
+          </button>
+        ))}
+      </div>
+      <div ref={row} className="flex min-h-0 flex-1" style={{ "--chat-width": `${String(chatWidth)}px` } as CSSProperties}>
+        <section
+          aria-label="Chat"
+          className={cn("min-w-0 shrink-0 max-md:w-full md:w-(--chat-width)", pane === "work" && "max-md:hidden")}
+        >
+          <ChatPanel
+            projectId={project.id}
+            generation={generation}
+            canEdit={canEdit}
+            firstPrompt={canEdit ? state?.prompt : undefined}
+            startsWithThink={state?.think === true}
+            onFirstPrompt={forgetPrompt}
+            onOpenFile={(path) => {
+              setSelected(path);
+              show("code");
+            }}
+          />
+        </section>
+        <Splitter row={row} isDragging={isDragging} onDrag={setIsDragging} />
+        <main
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col",
+            pane === "chat" && "max-md:hidden",
+            isDragging && "pointer-events-none select-none", // or the preview would take the pointer
+          )}
+        >
           <Tabs.Content value="code" forceMount className={PANEL}>
             <CodePanel
               projectId={project.id}
@@ -101,10 +217,19 @@ function Panels({ project, head }: { project: Project; head: SnapshotDetail }) {
               staged={generation.staged}
               canEdit={canEdit}
               isGenerating={generation.isRunning}
+              selected={selected}
+              onSelect={setSelected}
             />
           </Tabs.Content>
           <Tabs.Content value="preview" forceMount className={PANEL}>
-            {hasPreview && <PreviewPanel projectId={project.id} head={head} canEdit={canEdit} />}
+            {previewedId !== undefined && (
+              <PreviewPanel
+                projectId={project.id}
+                deploy={deploy}
+                isBehind={isBehind}
+                onDeploy={canEdit ? run : undefined}
+              />
+            )}
           </Tabs.Content>
         </main>
       </div>
@@ -122,16 +247,37 @@ function Panels({ project, head }: { project: Project; head: SnapshotDetail }) {
   );
 }
 
+function Opening() {
+  return (
+    <div role="status" aria-label="Opening the project" className="flex h-svh flex-col bg-canvas">
+      <div className="flex h-12 items-center gap-3 border-b border-line px-3">
+        <Skeleton className="size-6 rounded-full" /><Skeleton className="h-4 w-40" />
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex w-[420px] flex-col gap-4 border-r border-line p-5 max-md:w-full">
+          <Skeleton className="ml-auto h-10 w-2/3" /><Skeleton className="h-4 w-5/6" /><Skeleton className="h-20" />
+        </div>
+        <Skeleton className="m-4 flex-1 rounded-2xl max-md:hidden" />
+      </div>
+    </div>
+  );
+}
+
 function Workspace({ projectId }: { projectId: string }) {
   const project = useProject(projectId);
   const head = useHead(projectId);
+  const { update } = usePrefs();
+  const isOpen = project.isSuccess;
+  useEffect(() => {
+    if (isOpen) update(({ viewed }) => ({ viewed: [projectId, ...viewed.filter((id) => id !== projectId)] }));
+  }, [isOpen, projectId, update]);
   if (project.data && head.data) return <Panels project={project.data} head={head.data} />;
   const error = project.error ?? head.error;
-  if (!error) return <Loading label="Opening the project" />;
+  if (!error) return <Opening />;
   const retry = () => { void Promise.all([project.refetch(), head.refetch()]); };
   return (
-    <div className="flex h-full flex-col">
-      <Link to="/" className="p-4 font-medium text-brand-600 hover:underline">All projects</Link>
+    <div className="flex h-svh flex-col p-4">
+      <Link to="/projects" className={cn(buttonLook({ look: "quiet", size: "sm" }), "self-start")}>All projects</Link>
       <LoadError message={messageOf(error)} onRetry={retry} />
     </div>
   );

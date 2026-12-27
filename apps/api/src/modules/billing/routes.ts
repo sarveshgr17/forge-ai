@@ -2,8 +2,8 @@ import { type Billing, type BillingRedirect, DomainError } from "@forge/shared";
 import type { FastifyInstance } from "fastify";
 import type Stripe from "stripe";
 import { BILLING_RATE_LIMIT } from "../../plugins/rate-limit.ts";
-import { dailyTokenLimit } from "./plans.ts";
-import { usedTokens } from "./quota.ts";
+import { dailyThinkLimit, dailyTokenLimit } from "./plans.ts";
+import { usedThinks, usedTokens } from "./quota.ts";
 import { createStripeBilling, createStripeClient, type StripeConfig } from "./stripe.ts";
 import { registerStripeWebhook } from "./webhook.ts";
 
@@ -24,9 +24,11 @@ export async function registerBillingRoutes(
   const { prisma } = app;
 
   app.get("/api/billing", { onRequest: app.authenticate }, async ({ userId }) => {
-    const [row, used] = await Promise.all([
+    const today = { userId, usageDate: new Date() };
+    const [row, used, thinks] = await Promise.all([
       prisma.subscription.findUnique({ where: { userId } }),
-      usedTokens(prisma, { userId, usageDate: new Date() }),
+      usedTokens(prisma, today),
+      usedThinks(prisma, today),
     ]);
     return {
       isEnabled: config !== null,
@@ -36,7 +38,11 @@ export async function registerBillingRoutes(
         currentPeriodEnd: row?.currentPeriodEnd?.toISOString() ?? null,
         cancelAtPeriodEnd: row?.cancelAtPeriodEnd ?? false,
       },
-      usage: { usedTokens: used, limitTokens: dailyTokenLimit(row) },
+      usage: {
+        usedTokens: used,
+        limitTokens: dailyTokenLimit(row),
+        think: { used: thinks, limit: dailyThinkLimit(row) },
+      },
     } satisfies Billing;
   });
 

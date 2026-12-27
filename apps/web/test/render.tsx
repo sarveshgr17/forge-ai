@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { randomUUID } from "node:crypto";
+import { Fragment } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { onTestFinished } from "vitest";
 import { Providers } from "../src/app/providers.tsx";
@@ -10,14 +11,16 @@ import { createAuth } from "../src/lib/auth.ts";
 import type { FakeProject, FakeServer } from "./server.ts";
 
 /** The whole app, at a path, against a fake API. */
-export function renderApp(server: FakeServer, path = "/") {
+export function renderApp(server: FakeServer, path = "/dashboard", Mode: typeof Fragment = Fragment) {
   const auth = createAuth({ fetch: server.fetch, name: randomUUID() });
   onTestFinished(() => { auth.close(); });
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
-    <Providers auth={auth} api={createApi(auth, server.fetch)}>
-      <RouterProvider router={router} />
-    </Providers>,
+    <Mode>
+      <Providers auth={auth} api={createApi(auth, server.fetch)}>
+        <RouterProvider router={router} />
+      </Providers>
+    </Mode>,
   );
   return { user: userEvent.setup(), router, auth };
 }

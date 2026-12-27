@@ -5,6 +5,9 @@ import type { ChatTools } from "./tools.ts";
 /** The most a step may generate, thinking included. Reserved in full before each step. */
 export const MAX_OUTPUT_TOKENS = 32_768;
 
+/** The most that a turn that thinks may use, with everything that its next step could need. */
+export const MAX_THINK_TOKENS = 300_000;
+
 const BYTES_PER_TOKEN = 3; // code is nearer 4, so estimates err on the high side
 /** What the tool definitions add to every prompt. */
 const TOOLS_TOKENS = 500;
@@ -18,6 +21,8 @@ export interface Meter {
   startStep: () => void;
   onPart: (part: TextStreamPart<ChatTools>) => void;
   endStep: (step: StepResult<ChatTools>) => void;
+  /** Text of ours that the next prompt has in addition. */
+  addPrompt: (text: string) => void;
   /** What the turn needs in total if it takes one more step. */
   tokensWithNextStep: () => number;
   /**
@@ -30,19 +35,23 @@ export interface Meter {
 export function createMeter(firstPrompt: string): Meter {
   const used = { promptTokens: 0, completionTokens: 0, thinkingTokens: 0, isEstimated: false };
   let promptTokens = estimateTokens(firstPrompt) + TOOLS_TOKENS;
-  let step: { output: string[]; streamedCalls: Set<string> } | undefined;
+  let step: { output: string[]; thinking: string[]; streamedCalls: Set<string> } | undefined;
 
   const outputEstimate = () => estimateTokens(step?.output.join("") ?? "");
+  /** Too low, because the provider shows a summary and bills all of it. */
+  const thinkingEstimate = () => estimateTokens(step?.thinking.join("") ?? "");
 
   return {
     startStep() {
-      step = { output: [], streamedCalls: new Set() };
+      step = { output: [], thinking: [], streamedCalls: new Set() };
     },
 
     onPart(part) {
       if (!step) return;
-      if (part.type === "text-delta" || part.type === "reasoning-delta") {
+      if (part.type === "text-delta") {
         step.output.push(part.text);
+      } else if (part.type === "reasoning-delta") {
+        step.thinking.push(part.text);
       } else if (part.type === "tool-input-delta") {
         step.streamedCalls.add(part.id);
         step.output.push(part.delta);
@@ -56,8 +65,11 @@ export function createMeter(firstPrompt: string): Meter {
       const isReported = inputTokens !== undefined && outputTokens !== undefined;
       if (!isReported && finishReason === "error") return; // it stays unfinished
 
-      const output = outputTokens ?? outputEstimate();
-      const thinking = Math.min(outputTokenDetails.reasoningTokens ?? 0, output);
+      const reported = outputTokenDetails.reasoningTokens ?? 0;
+      // Without a total the details are not to be trusted either: a 0 can mean "not known".
+      const reasoningTokens = outputTokens === undefined ? Math.max(reported, thinkingEstimate()) : reported;
+      const output = outputTokens ?? outputEstimate() + reasoningTokens;
+      const thinking = Math.min(reasoningTokens, output);
       promptTokens = inputTokens ?? promptTokens;
       used.promptTokens += promptTokens;
       used.completionTokens += output - thinking;
@@ -68,15 +80,20 @@ export function createMeter(firstPrompt: string): Meter {
       promptTokens += estimateTokens(JSON.stringify(response.messages));
     },
 
+    addPrompt(text) {
+      promptTokens += estimateTokens(text);
+    },
+
     tokensWithNextStep: () =>
       used.promptTokens + used.completionTokens + used.thinkingTokens + promptTokens + MAX_OUTPUT_TOKENS,
 
     total(wasCut) {
-      if (!step || (!wasCut && step.output.length === 0)) return { ...used };
+      if (!step || (!wasCut && step.output.length === 0 && step.thinking.length === 0)) return { ...used };
       return {
         ...used,
         promptTokens: used.promptTokens + promptTokens,
         completionTokens: used.completionTokens + outputEstimate(),
+        thinkingTokens: used.thinkingTokens + thinkingEstimate(),
         isEstimated: true,
       };
     },
