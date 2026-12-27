@@ -16,6 +16,12 @@ export async function registerRateLimit(app: FastifyInstance): Promise<void> {
 /** 10 requests a minute per IP, counted separately for each route. */
 export const AUTH_RATE_LIMIT = { max: 10, timeWindow: 60_000 };
 
+/**
+ * Each page load is a refresh, and an office can share one address. Nothing can be guessed here:
+ * a refresh token is a long random value.
+ */
+export const REFRESH_RATE_LIMIT = { max: 120, timeWindow: 60_000 };
+
 /** 10 requests a minute per user, separately for each route. Runs once `userId` is known. */
 const PER_USER: RateLimitOptions = {
   max: 10,

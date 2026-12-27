@@ -20,6 +20,7 @@ const chatEvents: ChatEvent[] = [
   { event: "tool", data: { toolCallId: "call_3", name: "write_file", status: "failed", step: 1, paths: ["../x"] } },
   { event: "check", data: { status: "started", step: 3 } },
   { event: "check", data: { status: "failed", step: 3 } },
+  { event: "retry", data: { step: 3, replyLength: 0 } },
   { event: "usage", data: { tokens: 84_210 } },
   { event: "file", data: { action: "write", path: "src/App.tsx", content: "" } },
   { event: "file", data: { action: "delete", path: "src/old.ts" } },

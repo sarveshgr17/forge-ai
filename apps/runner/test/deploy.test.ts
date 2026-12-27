@@ -51,6 +51,17 @@ it.each([
   expect(fakeApi.sessionOf(spec.sessionId)).toMatchObject({ status: "FAILED", errorCode: code });
 });
 
+it("reports the end of what the app printed, as plain text", async () => {
+  const { deps, fakeApi, fakeProvider } = createWorld();
+  const spec = fakeApi.addSession();
+  const output = `${"x".repeat(5000)}\u001b[31mE404\u001b[39m`;
+  fakeProvider.failAt("install", new SandboxError("INSTALL_FAILED", "x", { output }));
+  await expect(createDeployer(deps)(jobFor(spec))).rejects.toThrow("x");
+  const reported = fakeApi.sessionOf(spec.sessionId).output;
+  expect(reported).toHaveLength(4000);
+  expect(reported?.endsWith("xE404")).toBe(true);
+});
+
 it("cleans up when the files cannot be downloaded", async () => {
   const { deps, fakeApi, fakeProvider } = createWorld();
   const spec = fakeApi.addSession();

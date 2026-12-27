@@ -1,7 +1,7 @@
 import type { CookieSerializeOptions } from "@fastify/cookie";
 import { type AuthResponse, DomainError, loginSchema, signupSchema } from "@forge/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { AUTH_RATE_LIMIT } from "../../plugins/rate-limit.ts";
+import { AUTH_RATE_LIMIT, REFRESH_RATE_LIMIT } from "../../plugins/rate-limit.ts";
 import * as service from "./service.ts";
 import { type JwtConfig, signAccessToken } from "./tokens.ts";
 
@@ -49,7 +49,7 @@ export async function registerAuthRoutes(app: FastifyInstance, jwt: JwtConfig): 
         return startSession(reply, session);
       });
 
-      routes.post("/refresh", limited, async (request, reply) => {
+      routes.post("/refresh", { config: { rateLimit: REFRESH_RATE_LIMIT } }, async (request, reply) => {
         const token = request.cookies[REFRESH_COOKIE];
         const result = token
           ? await service.refresh(prisma, token)

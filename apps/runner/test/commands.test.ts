@@ -7,12 +7,16 @@ const REFUSED = { exitCode: 1, output: "npm error code E404\nnpm error 404 no-su
 const DONE = { exitCode: 0, output: "" };
 
 /** Each `npm install` gives the next result. The last one repeats. */
-function start(...results: (typeof DONE)[]) {
+function start(...results: (typeof DONE | Error)[]) {
   let installs = 0;
+  const next = () => {
+    const result = results[Math.min(installs++, results.length - 1)] ?? DONE;
+    return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
+  };
   const { install } = createCommands(
     {
       run: (_sessionId, command) =>
-        Promise.resolve(command.join(" ").includes("npm install") ? results[Math.min(installs++, results.length - 1)] ?? DONE : DONE),
+        command.join(" ").includes("npm install") ? next() : Promise.resolve(DONE),
       runDetached: () => Promise.resolve(),
     },
     { hostOf: (sessionId) => sessionId },
@@ -38,9 +42,14 @@ it("gives up after three drops, and does not blame the app", async () => {
   const { failure, installs } = start(DROPPED);
   const error = await failure();
   expect(error).toBeInstanceOf(SandboxError);
-  expect(error).toMatchObject({ code: "INSTALL_FAILED", output: undefined });
+  expect(error).toMatchObject({ code: "NETWORK_FAILED", output: undefined });
   expect(error?.message).toContain("ECONNRESET");
   expect(installs()).toBe(3);
+});
+
+it("says that the connection may be the reason when npm install takes too long", async () => {
+  const { failure } = start(new Error("Command did not finish"));
+  expect(await failure()).toMatchObject({ code: "NETWORK_FAILED", output: undefined });
 });
 
 it("does not try again when npm refuses what the app asks for", async () => {

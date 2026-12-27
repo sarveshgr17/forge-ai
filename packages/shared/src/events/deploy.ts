@@ -9,6 +9,12 @@ export const deployEventSchema = z.discriminatedUnion("event", [
   z.object({ event: z.literal("syncing"), data: z.object({}) }),
   z.object({ event: z.literal("installing"), data: z.object({}) }),
   z.object({ event: z.literal("ready"), data: z.object({ slug: previewSlugSchema }) }),
-  z.object({ event: z.literal("failed"), data: errorDetailSchema }),
+  z.object({
+    event: z.literal("failed"),
+    data: errorDetailSchema.extend({
+      /** The end of what the app printed, if the app is what failed. Untrusted text. */
+      output: z.string().optional(),
+    }),
+  }),
 ]);
 export type DeployEvent = z.infer<typeof deployEventSchema>;

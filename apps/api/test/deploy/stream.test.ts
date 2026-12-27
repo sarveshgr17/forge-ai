@@ -88,6 +88,26 @@ it("ends with failed, and says why without internals", async () => {
   expect(last?.data).toHaveProperty("message", expect.stringContaining("npm install"));
 });
 
+it.each(["INSTALL_FAILED", "START_FAILED"] as const)("shows what the app printed before %s", async (errorCode) => {
+  const { app, ada, project, deploy, report } = await startWithProject();
+  const session = await deploy(ada, project.id);
+  await report(session.id, { status: "FAILED", errorCode, output: "E404\0 no-such-package" });
+  // Also for a client that connects later, through any API.
+  const last = eventsIn((await ada.send("GET", urlOf(project.id, session.jobId))).body).at(-1);
+  expect(last?.data).toMatchObject({ code: "DEPLOY_FAILED", output: "E404 no-such-package" });
+  // Not for ever.
+  expect(await app.redis.pttl(`forge:deploy-output:${session.id}`)).toBeGreaterThan(0);
+});
+
+it("blames the connection, and not the app, when npm could not be reached", async () => {
+  const { ada, project, deploy, report } = await startWithProject();
+  const session = await deploy(ada, project.id);
+  await report(session.id, { status: "FAILED", errorCode: "NETWORK_FAILED" });
+  const last = eventsIn((await ada.send("GET", urlOf(project.id, session.jobId))).body).at(-1);
+  expect(last?.data).toHaveProperty("message", expect.stringContaining("connection"));
+  expect(last?.data).not.toHaveProperty("output");
+});
+
 it("ends when a newer deploy replaces this one", async () => {
   const start = await startWithProject();
   const first = await start.deploy(start.ada, start.project.id);

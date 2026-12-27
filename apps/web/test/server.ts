@@ -207,6 +207,9 @@ export class FakeServer {
           url: `http://${SLUG}.preview.localhost:3002/__forge/open?ticket=${randomUUID()}`,
           expiresAt: NOW,
         });
+      case "DELETE /deploy":
+        this.hasPreview = false;
+        return none();
       case "POST /deploy": return Response.json({ jobId: "job-1" }, { status: 202 });
     }
     throw new Error(`Not faked: ${method} ${path}`);

@@ -28,11 +28,15 @@ export type CheckJob = z.infer<typeof checkJobSchema>;
 
 // The internal API, which the runner calls.
 
+/** The end of what a failed command of an app printed. More would only cost the model tokens. */
+export const MAX_APP_OUTPUT = 4000;
+
 export const SANDBOX_ERROR_CODES = [
   "QUEUE_UNAVAILABLE",
   "PROVISION_FAILED",
   "PROJECT_TOO_LARGE",
   "INSTALL_FAILED",
+  "NETWORK_FAILED",
   "START_FAILED",
 ] as const;
 export const sandboxErrorCodeSchema = z.enum(SANDBOX_ERROR_CODES);
@@ -44,7 +48,12 @@ export const reportStatusSchema = z.discriminatedUnion("status", [
     /** The provider's own name for the sandbox. */
     providerRef: z.string().min(1).max(255).optional(),
   }),
-  z.object({ status: z.literal("FAILED"), errorCode: sandboxErrorCodeSchema }),
+  z.object({
+    status: z.literal("FAILED"),
+    errorCode: sandboxErrorCodeSchema,
+    /** The end of what the app's own command printed. None if the failure is ours. */
+    output: z.string().max(MAX_APP_OUTPUT).optional(),
+  }),
 ]);
 export type ReportStatusInput = z.infer<typeof reportStatusSchema>;
 
@@ -72,13 +81,10 @@ export type SandboxFiles = z.infer<typeof sandboxFilesSchema>;
 export const checkFilesSchema = z.object({ files: z.array(sandboxFileSchema) });
 export type CheckFiles = z.infer<typeof checkFilesSchema>;
 
-/** The end of what a failed build printed. More would only cost the model tokens. */
-export const MAX_CHECK_OUTPUT = 4000;
-
 /** Skipped means that we could not check, which says nothing about the app. */
 export const checkResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("passed") }),
-  z.object({ status: z.literal("failed"), output: z.string().max(MAX_CHECK_OUTPUT) }),
+  z.object({ status: z.literal("failed"), output: z.string().max(MAX_APP_OUTPUT) }),
   z.object({ status: z.literal("skipped") }),
 ]);
 export type CheckResult = z.infer<typeof checkResultSchema>;

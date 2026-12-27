@@ -35,6 +35,7 @@ interface FakeSession {
   over: boolean;
   expiresAt: number;
   errorCode?: string;
+  output?: string | undefined;
   synced?: string;
 }
 
@@ -60,6 +61,7 @@ export function createFakeApi() {
       session.status = input.status;
       if (input.status === "FAILED") {
         session.errorCode = input.errorCode;
+        session.output = input.output;
         session.over = true;
       }
       return Promise.resolve({ accepted: true, status: input.status });

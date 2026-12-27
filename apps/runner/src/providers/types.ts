@@ -1,4 +1,5 @@
-import type { SandboxErrorCode } from "@forge/shared";
+import { stripVTControlCharacters } from "node:util";
+import { MAX_APP_OUTPUT, type SandboxErrorCode } from "@forge/shared";
 
 export interface SandboxSpec {
   sessionId: string;
@@ -10,6 +11,10 @@ export interface FileChanges {
   /** Deleted before `files` are written. */
   deleted: string[];
 }
+
+/** The end of what an app printed, without colours. */
+export const printable = (output: string): string =>
+  stripVTControlCharacters(output).slice(-MAX_APP_OUTPUT).toWellFormed();
 
 /** A failure that the user is told about, by its code. The message is for the logs. */
 export class SandboxError extends Error {
@@ -46,7 +51,7 @@ export interface SandboxProvider {
   }>;
   /** Changes files of the project, also while the app runs. */
   sync: (sessionId: string, changes: FileChanges) => Promise<void>;
-  /** Rejects with INSTALL_FAILED. */
+  /** Rejects with INSTALL_FAILED, or with NETWORK_FAILED if the app is not the reason. */
   install: (sessionId: string) => Promise<void>;
   /**
    * Runs the app's own build. Resolves to the end of its output if it failed, and to undefined

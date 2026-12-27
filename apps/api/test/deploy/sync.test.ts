@@ -114,3 +114,13 @@ it("an edit during a push causes one more push, after the first", async () => {
   await new Promise((resolve) => setTimeout(resolve, 300)); // time for a third, if there were one
   expect({ started, mostAtOnce }).toEqual({ started: 2, mostAtOnce: 1 });
 });
+
+it("a restored version is pushed to the live sandbox", async () => {
+  const { app, ada, project, save } = await startWithSandbox();
+  await save();
+  const push = vi.spyOn(app.sandboxes, "push");
+  const { id: baseSnapshotId } = await headOf(ada, project.id);
+  const url = `/api/projects/${project.id}/snapshots/${project.headSnapshotId}/restore`;
+  expect((await ada.send("POST", url, { baseSnapshotId })).statusCode).toBe(201);
+  expect(push).toHaveBeenCalledExactlyOnceWith(project.id);
+});

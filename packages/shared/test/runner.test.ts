@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkResultSchema,
   deployJobSchema,
-  MAX_CHECK_OUTPUT,
+  MAX_APP_OUTPUT,
   previewRouteKey,
   previewRouteSchema,
   reportStatusSchema,
@@ -58,7 +58,7 @@ describe("checkResultSchema", () => {
     expect(checkResultSchema.parse({ status: "passed" })).toEqual({ status: "passed" });
     expect(checkResultSchema.safeParse({ status: "failed" }).success).toBe(false);
     const failed = (length: number) => ({ status: "failed", output: "x".repeat(length) });
-    expect(checkResultSchema.safeParse(failed(MAX_CHECK_OUTPUT)).success).toBe(true);
-    expect(checkResultSchema.safeParse(failed(MAX_CHECK_OUTPUT + 1)).success).toBe(false);
+    expect(checkResultSchema.safeParse(failed(MAX_APP_OUTPUT)).success).toBe(true);
+    expect(checkResultSchema.safeParse(failed(MAX_APP_OUTPUT + 1)).success).toBe(false);
   });
 });

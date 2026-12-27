@@ -39,6 +39,8 @@ export interface LiveTurn {
   steps: TurnStep[];
   /** Whether that is the last thing that it was seen to do. */
   isThinking: boolean;
+  /** The model went silent, and its step starts over. */
+  isRetrying: boolean;
   outcome?: Outcome | undefined;
   /** What it cost, once it is over. */
   tokens?: number | undefined;
@@ -54,6 +56,8 @@ interface State {
   isRunning: boolean;
   turn: LiveTurn | undefined;
   staged: StagedFiles;
+  /** What was staged before the latest step, which can start over. */
+  before: { step: number; staged: StagedFiles };
   /** Why the last turn failed or was refused. */
   error: string | undefined;
 }
@@ -65,7 +69,7 @@ type Action =
   | { type: "event"; event: ChatEvent }
   | { type: "end"; isStopped: boolean; error?: string | undefined };
 
-const IDLE: State = { isRunning: false, turn: undefined, staged: {}, error: undefined };
+const IDLE: State = { isRunning: false, turn: undefined, staged: {}, before: { step: 0, staged: {} }, error: undefined };
 
 /** Changes a step, which is new if there is none of that number. Without one it is the latest. */
 function withStep(steps: TurnStep[], number: number | undefined, change: (step: TurnStep) => TurnStep): TurnStep[] {
@@ -87,9 +91,12 @@ function withTool(steps: TurnStep[], { toolCallId: id, name, status, paths, step
   }));
 }
 
-function applyEvent(state: State, { event, data }: ChatEvent): State {
-  if (!state.turn) return state;
-  const turn = { ...state.turn, isThinking: event === "reasoning" };
+function applyEvent(current: State, { event, data }: ChatEvent): State {
+  if (!current.turn) return current;
+  const turn = { ...current.turn, isThinking: event === "reasoning", isRetrying: event === "retry" };
+  const step = "step" in data ? data.step ?? 0 : 0;
+  // A step names its tools before their files arrive.
+  const state = step > current.before.step ? { ...current, before: { step, staged: current.staged } } : current;
   switch (event) {
     case "message": return { ...state, turn: { ...turn, reply: turn.reply + data.delta } };
     case "reasoning": {
@@ -101,6 +108,12 @@ function applyEvent(state: State, { event, data }: ChatEvent): State {
       const set = (step: TurnStep) => ({ ...step, check: data.status });
       return { ...state, turn: { ...turn, steps: withStep(turn.steps, data.step, set) } };
     }
+    case "retry":
+      return {
+        ...state,
+        staged: state.before.step === step ? state.before.staged : state.staged,
+        turn: { ...turn, reply: turn.reply.slice(0, data.replyLength), steps: turn.steps.filter((one) => one.step < step) },
+      };
     case "usage": return { ...state, turn: { ...turn, tokens: data.tokens, wasCutShort: data.wasCutShort } };
     case "file": {
       const content = data.action === "write" ? data.content : null;
@@ -117,7 +130,7 @@ function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "start": {
       const { message, isThink } = action;
-      const turn = { message, isThink, reply: "", steps: [], isThinking: false, afterSeq: Infinity };
+      const turn = { message, isThink, reply: "", steps: [], isThinking: false, isRetrying: false, afterSeq: Infinity };
       return { ...IDLE, isRunning: true, turn };
     }
     case "accepted":
@@ -127,10 +140,9 @@ function reduce(state: State, action: Action): State {
     case "end": {
       const type = action.isStopped ? "stopped" : action.error === undefined ? "unchanged" : "unknown";
       return {
-        isRunning: false,
+        ...IDLE,
         // What the server said comes first.
-        turn: state.turn && { ...state.turn, isThinking: false, outcome: state.turn.outcome ?? { type } },
-        staged: {},
+        turn: state.turn && { ...state.turn, isThinking: false, isRetrying: false, outcome: state.turn.outcome ?? { type } },
         error: state.error ?? action.error,
       };
     }
@@ -178,6 +190,8 @@ export function useGeneration(projectId: string): Generation {
           if (event.data.action === "write") written.set(event.data.path, event.data.content);
           else written.delete(event.data.path);
         }
+        // Some of it may not have been saved. The rest is loaded again.
+        if (event.event === "retry") written.clear();
         if (event.event === "snapshot") {
           // The new head first, so that the files do not go back for a moment.
           await refreshHead();

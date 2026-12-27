@@ -94,7 +94,10 @@ it("signs up, creates a project, edits it, runs a private preview, and restores 
   await page.getByRole("button", { name: "Restore version 2" }).click();
   await page.getByRole("dialog").getByText("Version 4", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
-  await page.getByText(/does not include the latest version/).waitFor();
+  // So does a restored version.
+  await app.getByText(first).waitFor();
+  await page.getByRole("button", { name: "Stop preview" }).click();
+  await page.getByRole("button", { name: "Run preview" }).waitFor();
   await page.getByRole("tab", { name: "Code" }).click();
   await vi.waitFor(async () => { expect(await lines(page).innerText()).toContain(first); }, WAIT);
 

@@ -5,9 +5,16 @@ import { messageOf } from "../../lib/http.ts";
 
 export type DeployStep = Exclude<DeployEvent["event"], "ready" | "failed">;
 
+export interface DeployFailure {
+  message: string;
+  /** What the app printed, if the app is what failed. */
+  output?: string | undefined;
+}
+
 export type DeployState =
-  | { status: "idle"; error?: string }
-  | { status: "running"; step: DeployStep }
+  | { status: "idle"; failure?: DeployFailure }
+  /** Without a job until the server has accepted it. */
+  | { status: "running"; step: DeployStep; jobId?: string }
   /** The stream ended too early. The deploy itself goes on. */
   | { status: "disconnected"; jobId: string };
 
@@ -15,6 +22,8 @@ export interface Deploy {
   state: DeployState;
   start: () => Promise<void>;
   reconnect: () => Promise<void>;
+  /** Ends the preview, or a deploy on its way. Resolves to whether that worked. */
+  stop: () => Promise<boolean>;
 }
 
 /** Starts deploys and follows their progress. Leaving stops the following, not the deploy. */
@@ -33,14 +42,14 @@ export function useDeploy(projectId: string): Deploy {
       const events = await api.stream(`${url}/${jobId}/stream`, deployEventSchema, { signal });
       for await (const { event, data } of events) {
         if (event === "failed") {
-          setState({ status: "idle", error: data.message });
+          setState({ status: "idle", failure: { message: data.message, output: data.output } });
           return;
         }
         if (event === "ready") {
           setState({ status: "idle" });
           return;
         }
-        setState({ status: "running", step: event });
+        setState({ status: "running", step: event, jobId });
       }
     } catch {
       // Told apart from the end of a deploy by the lack of a last event.
@@ -54,11 +63,27 @@ export function useDeploy(projectId: string): Deploy {
     try {
       ({ jobId } = await api.json(url, deployResponseSchema, { method: "POST" }));
     } catch (error) {
-      setState({ status: "idle", error: messageOf(error) });
+      setState({ status: "idle", failure: { message: messageOf(error) } });
       return;
     }
+    setState({ status: "running", step: "queued", jobId });
     await follow(jobId);
   }, [api, url, follow]);
+
+  const jobId = state.status === "idle" ? undefined : state.jobId;
+  const stop = useCallback(async () => {
+    connection.current?.abort(); // or the last event would call this a failure
+    try {
+      await api.request(url, { method: "DELETE" });
+    } catch (error) {
+      setState(jobId === undefined
+        ? { status: "idle", failure: { message: messageOf(error) } }
+        : { status: "disconnected", jobId });
+      return false;
+    }
+    setState({ status: "idle" });
+    return true;
+  }, [api, url, jobId]);
 
   const reconnect = useCallback(async () => {
     if (state.status !== "disconnected") return;
@@ -66,5 +91,5 @@ export function useDeploy(projectId: string): Deploy {
     await follow(state.jobId);
   }, [state, follow]);
 
-  return { state, start, reconnect };
+  return { state, start, reconnect, stop };
 }

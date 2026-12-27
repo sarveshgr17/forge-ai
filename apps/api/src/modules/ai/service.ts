@@ -23,6 +23,7 @@ import type { Metrics } from "../../telemetry.ts";
 import { extendReservation, quotaExceeded, reserveTokens, settleTokens, type TokenUsage } from "../billing/quota.ts";
 import type { Checks } from "../projects/checks.ts";
 import { lockProject } from "../projects/lock.ts";
+import type { Sandboxes } from "../projects/sandboxes.ts";
 import { commitSnapshot } from "../snapshots/commit.ts";
 import { getHead } from "../snapshots/service.ts";
 import { type Changeset, createChangeset } from "./changeset.ts";
@@ -46,12 +47,22 @@ const MAX_FIXES = 2;
 const LAST_FIX_MS = 6 * 60_000;
 const END_FIX_MS = 8 * 60_000;
 
+/** How often a step may start over because the model went silent. */
+const MAX_RETRIES = 2;
+
+export interface ChatLimits {
+  checkTimeoutMs: number;
+  /** For how long the model may send nothing. Longer on each try, and if it thinks. */
+  aiSilenceMs: number;
+}
+
 interface Stores {
   prisma: PrismaClient;
   redis: Redis;
   blobs: BlobStore;
   checks: Checks;
   metrics: Metrics;
+  sandboxes: Pick<Sandboxes, "push">;
 }
 
 interface TurnRequest {
@@ -119,7 +130,10 @@ export interface ChatService {
   close: () => Promise<void>;
 }
 
-export function createChatService({ prisma, redis, blobs, checks, metrics }: Stores, checkTimeoutMs: number): ChatService {
+export function createChatService(
+  { prisma, redis, blobs, checks, metrics, sandboxes }: Stores,
+  { checkTimeoutMs, aiSilenceMs }: ChatLimits,
+): ChatService {
   const active = new Map<AbortController, Promise<void>>();
   let isClosing = false;
   const stop = (controller: AbortController) => {
@@ -167,8 +181,9 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
   }
 
   /** Whether the turn may take one more step. Reserves the tokens for it. */
-  async function mayGoOn(turn: Turn): Promise<"yes" | "cut short" | "quota"> {
+  async function mayGoOn(turn: Turn, isFix = false): Promise<"yes" | "cut short" | "quota"> {
     const { userId, turnId } = turn;
+    if (isFix && elapsed(turn) > END_FIX_MS) return "cut short";
     const tokens = turn.meter.tokensWithNextStep();
     if (turn.think && tokens > MAX_THINK_TOKENS) return "cut short";
     return (await extendReservation(prisma, { userId, turnId, tokens })) ? "yes" : "quota";
@@ -209,10 +224,36 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
 
   /** Runs the model until it has nothing left to do. Throws if it does not get there. */
   async function generate(turn: Turn, span: Span, isFix: boolean): Promise<void> {
+    for (let tries = 1; ; tries++) {
+      const stepsBefore = turn.steps;
+      const silenceMs = aiSilenceMs * (tries + (turn.think ? 1 : 0));
+      if ((await runSteps(turn, span, isFix, silenceMs)) === "done") return;
+
+      const { steps, turnId, log, events, reply } = turn;
+      if (steps > stepsBefore) tries = 1; // it got further than the last time
+      log.warn({ turnId, step: steps + 1, tries, silenceMs }, "The AI model went silent");
+      span.addEvent("model went silent");
+      const answer = tries > MAX_RETRIES ? "silent" : await mayGoOn(turn, isFix);
+      if (answer === "yes") {
+        await events.send({ event: "retry", data: { step: steps + 1, replyLength: reply.length } });
+        continue;
+      }
+      if (!isFix && answer === "quota") throw quotaExceeded();
+      if (!isFix && answer === "silent") throw providerFailed("The AI stopped answering. Try again in a moment.");
+      // What the finished steps did is saved.
+      turn.wasCutShort = true;
+      return;
+    }
+  }
+
+  /** `silent` means that the model stopped sending. The step it was in has then been undone. */
+  async function runSteps(turn: Turn, span: Span, isFix: boolean, silenceMs: number): Promise<"done" | "silent"> {
     const { meter, events, log } = turn;
     const { signal } = turn.controller;
     const quota = { isExhausted: false };
     const stepsBefore = turn.steps;
+    const finished: ModelMessage[] = [];
+    let undoFiles: () => void = () => undefined;
     const result = streamText({
       model: turn.model,
       providerOptions: PROVIDER_OPTIONS,
@@ -223,13 +264,13 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
       toolCallConcurrency: 1, // so that changes to one file apply in the order they were made
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: signal,
+      timeout: { firstChunkMs: silenceMs, chunkMs: silenceMs },
       stopWhen: [
         isStepCount(maxSteps(turn) - stepsBefore),
         // Asked only when the model wants to go on.
         async ({ steps }) => {
           if (stepsBefore + steps.length >= maxSteps(turn)) return true;
-          const isLate = isFix && elapsed(turn) > END_FIX_MS;
-          const answer = isLate ? "cut short" : await mayGoOn(turn);
+          const answer = await mayGoOn(turn, isFix);
           if (answer === "yes") return false;
           // A fix that has to stop is no reason to throw away what it was to repair.
           if (answer === "quota" && !isFix) quota.isExhausted = true;
@@ -240,6 +281,7 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
       // The meter listens here and not to the stream below, which can lag behind the next step.
       prepareStep: () => {
         meter.startStep();
+        undoFiles = turn.changeset.mark();
         return {};
       },
       onChunk: ({ chunk }) => {
@@ -249,12 +291,17 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
         metrics.firstToken(turn.model.modelId, elapsed(turn) / 1000);
         span.addEvent("first token");
       },
-      onStepEnd: (step) => { meter.endStep(step); },
+      onStepEnd: (step) => {
+        meter.endStep(step);
+        finished.push(...step.response.messages);
+      },
       onError: () => undefined, // handled below
     });
 
     let step = stepsBefore;
     let isDone = false;
+    /** What the turn had when its last step finished. A step that sends nothing never starts. */
+    let before = { steps: step, reply: turn.reply, toolCalls: turn.toolCalls.length };
     /** Without paths while the model is still writing the arguments, and then again with them. */
     const reportStart = async (toolCallId: string, toolName: string, paths?: string[]) => {
       const { data: name } = aiToolNameSchema.safeParse(toolName);
@@ -332,6 +379,18 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
           log.info({ err: part.error, tool: part.toolName }, "An AI tool call failed");
           await reportEnd(part, "failed", pathsOf(part.input));
           break;
+        case "finish-step":
+          before = { steps: step, reply: turn.reply, toolCalls: turn.toolCalls.length };
+          break;
+        case "abort":
+          if (signal.aborted) break;
+          undoFiles();
+          meter.cutStep();
+          turn.reply = before.reply;
+          turn.toolCalls.length = before.toolCalls;
+          turn.steps = before.steps;
+          turn.messages.push(...finished);
+          return "silent";
         case "error":
           throw providerFailed("The AI provider failed. Try again.", part.error);
         case "finish":
@@ -349,7 +408,8 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
       }
     }
     if (!isDone) throw providerFailed("The AI provider ended its reply early. Try again.");
-    if (turn.think) turn.messages.push(...(await result.responseMessages));
+    turn.messages.push(...finished);
+    return "done";
   }
 
   /** Both messages of the turn, numbered after the last. Needs the project's lock. */
@@ -428,7 +488,7 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
   }
 
   async function run(turn: Turn, span: Span): Promise<void> {
-    const { controller, events, lock, log, turnId } = turn;
+    const { controller, events, lock, log, projectId, turnId } = turn;
     const { signal } = controller;
     let last: ChatEvent | undefined;
     let used: TokenUsage | undefined;
@@ -473,6 +533,7 @@ export function createChatService({ prisma, redis, blobs, checks, metrics }: Sto
     }
     // First, so that a client that reacts to the last event finds the project free.
     await lock.release();
+    if (last?.event === "snapshot") await sandboxes.push(projectId);
     if (used && sum(used) > 0) {
       const { wasCutShort } = turn;
       await events.send({ event: "usage", data: { tokens: sum(used), ...(wasCutShort && { wasCutShort }) } });

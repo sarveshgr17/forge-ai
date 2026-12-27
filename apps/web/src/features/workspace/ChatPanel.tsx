@@ -126,7 +126,7 @@ function StagedList({ staged, onOpenFile }: { staged: StagedFiles; onOpenFile: (
 }
 
 function Live({
-  turn: { message, isThink, reply, steps, isThinking, outcome, tokens, wasCutShort },
+  turn: { message, isThink, reply, steps, isThinking, isRetrying, outcome, tokens, wasCutShort },
   isRunning,
   staged,
   onOpenFile,
@@ -146,7 +146,7 @@ function Live({
         <Timeline steps={steps} isRunning={isRunning} isThinking={isThinking} />
         <StagedList staged={staged} onOpenFile={onOpenFile} />
         <Text>{reply}</Text>
-        {isRunning && !isBusy && !outcome && <p role="status" className="shimmer-text w-fit">Working…</p>}
+        {isRunning && !isBusy && !outcome && <p role="status" className="shimmer-text w-fit">{isRetrying ? "The AI went silent. Trying again…" : "Working…"}</p>}
         {outcome && <OutcomeLine outcome={outcome} isEmpty={reply === "" && steps.length === 0} tokens={tokens} />}
         {(outcome?.type === "committed" || outcome?.type === "unchanged") && (
           <UnfinishedNotice steps={steps} isThink={isThink} wasCutShort={wasCutShort} />

@@ -19,6 +19,7 @@ const FAILURES: Readonly<Record<SandboxErrorCode, string>> = {
   PROVISION_FAILED: "The preview could not be created. Try again.",
   PROJECT_TOO_LARGE: "The project is too large for a preview.",
   INSTALL_FAILED: "npm install failed. Check the dependencies in package.json.",
+  NETWORK_FAILED: "The app's packages could not be downloaded, because the connection to npm was lost or too slow. Your app is not the reason. Try again.",
   START_FAILED: 'The app did not start. Check that "npm run dev" works.',
 };
 
@@ -29,9 +30,9 @@ function whyItEnded(session: SandboxSession | null): string {
   return code.success ? FAILURES[code.data] : "The deploy failed. Try again.";
 }
 
-const failed = (message: string): DeployEvent => ({
+const failed = (message: string, output?: string): DeployEvent => ({
   event: "failed",
-  data: { code: "DEPLOY_FAILED", message },
+  data: { code: "DEPLOY_FAILED", message, ...(output !== undefined && { output }) },
 });
 
 function stepEvent(status: (typeof STEPS)[number], slug: string): DeployEvent {
@@ -62,6 +63,12 @@ export function registerDeployRoutes(app: FastifyInstance): void {
     return { jobId } satisfies DeployResponse;
   });
 
+  /** Also cancels a deploy that is not ready yet. */
+  app.delete(DEPLOY, { config: { projectRole: "EDITOR" } }, async (request, reply) => {
+    await sandboxes.stop(request.projectId);
+    return reply.code(204).send();
+  });
+
   /** Sends every step up to the current one, then each new one until the deploy is over. */
   async function follow(
     { id }: SandboxSession,
@@ -75,7 +82,8 @@ export function registerDeployRoutes(app: FastifyInstance): void {
       const session = await prisma.sandboxSession.findUnique({ where: { id } });
       const step = STEPS.findIndex((status) => status === session?.status);
       if (!session || step === -1) {
-        await events.send(failed(whyItEnded(session)));
+        const output = session?.status === "FAILED" ? await sandboxes.outputOf(id) : undefined;
+        await events.send(failed(whyItEnded(session), output));
         return;
       }
       for (const status of STEPS.slice(sent, step + 1)) {

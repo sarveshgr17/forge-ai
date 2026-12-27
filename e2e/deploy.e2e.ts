@@ -76,11 +76,11 @@ it("deploys the starter template, serves it, pushes an edit, and reaps it when i
 it("a deploy that fails says why, and leaves nothing behind", async () => {
   const user = await signUp();
   const project = await user.createProject();
-  const manifest = JSON.stringify({ name: "x", scripts: { postinstall: "exit 1" } });
+  const manifest = JSON.stringify({ name: "x", scripts: { postinstall: "echo the-reason; exit 1" } });
   await user.saveFile(project.id, "package.json", manifest);
   const { jobId, events } = await user.deploy(project.id);
   const last = events.at(-1);
-  expect(last).toMatchObject({ event: "failed", data: { code: "DEPLOY_FAILED" } });
+  expect(last).toMatchObject({ event: "failed", data: { code: "DEPLOY_FAILED", output: expect.stringContaining("the-reason") as string } });
   const session = await sessionOf(jobId);
   expect(session).toMatchObject({ status: "FAILED", errorCode: "INSTALL_FAILED" });
   expect(await resourcesOf(session.id)).toEqual([]);

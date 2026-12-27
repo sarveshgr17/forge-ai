@@ -57,6 +57,8 @@ const envSchema = z.object({
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().default(""),
   /** Only for a stand-in, such as scripts/fake-gemini.ts. Empty means Google. */
   GOOGLE_GENERATIVE_AI_BASE_URL: z.union([z.literal(""), z.url()]).default(""),
+  /** A step of the model that sends nothing for this long starts over, with more time. */
+  AI_SILENCE_SECONDS: z.coerce.number().positive().default(60),
   AI_MODEL: z.string().min(1).max(100).default("gemini-3.8-flash"),
   /** A second listener, for apps/runner and apps/preview-proxy. Never publish its port. */
   INTERNAL_HOST: z.string().min(1).default("127.0.0.1"),
@@ -129,6 +131,7 @@ export interface Config {
   queuePrefix: string;
   sandbox: SandboxSettings;
   checkTimeoutMs: number;
+  aiSilenceMs: number;
 }
 
 /** Throws an error that names every invalid variable, but never its value. */
@@ -194,5 +197,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       maxLifetimeMs: data.SANDBOX_MAX_LIFETIME_MINUTES * 60_000,
     },
     checkTimeoutMs: data.CHECK_TIMEOUT_SECONDS * 1000,
+    aiSilenceMs: data.AI_SILENCE_SECONDS * 1000,
   };
 }

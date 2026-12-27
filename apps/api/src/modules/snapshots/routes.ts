@@ -37,6 +37,7 @@ export function registerSnapshotRoutes(app: FastifyInstance): void {
       { projectId, snapshotId },
       { userId, baseSnapshotId },
     );
+    await app.sandboxes.push(projectId);
     reply.code(201);
     return snapshot;
   });

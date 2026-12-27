@@ -1,4 +1,4 @@
-import { MAX_CHECK_OUTPUT, QUEUES } from "@forge/shared";
+import { MAX_APP_OUTPUT, QUEUES } from "@forge/shared";
 import { Queue } from "bullmq";
 import { expect, it } from "vitest";
 import { createChecker } from "../src/check.ts";
@@ -30,12 +30,12 @@ it("reports what a failed build printed", async () => {
 
 it("reports the end of a long output, without colours", async () => {
   const { check, job, fakeApi, fakeProvider } = start();
-  fakeProvider.buildOutput = `${"x".repeat(MAX_CHECK_OUTPUT)}\u001b[31mthe end\u001b[39m`;
+  fakeProvider.buildOutput = `${"x".repeat(MAX_APP_OUTPUT)}\u001b[31mthe end\u001b[39m`;
   await check(job);
   const [result] = fakeApi.checkResults;
   if (result?.status !== "failed") throw new Error("Not failed");
   expect(result.output).toMatch(/xthe end$/);
-  expect(result.output.length).toBeLessThanOrEqual(MAX_CHECK_OUTPUT);
+  expect(result.output.length).toBeLessThanOrEqual(MAX_APP_OUTPUT);
 });
 
 it("blames the app if npm install refuses its dependencies", async () => {

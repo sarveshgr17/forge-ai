@@ -17,9 +17,9 @@ import { buildInternalServer } from "../../src/internal/server.ts";
 import { MAX_THINK_TOKENS } from "../../src/modules/ai/meter.ts";
 import { DAILY_THINK_LIMIT, DAILY_TOKEN_LIMIT } from "../../src/modules/billing/plans.ts";
 import { reserveTokens } from "../../src/modules/billing/quota.ts";
-import { createActor, createProject, errorCode, INTERNAL_TOKEN, testConfig } from "../helpers.ts";
+import { createActor, createProject, errorCode, INTERNAL_TOKEN, testConfig, uniqueContent } from "../helpers.ts";
 import { chat, chatUrl, openChat, readContent, recordOf, settled } from "./helpers.ts";
-import { callTools, type ModelCall, reply, scriptedModel, type Step, write } from "./model.ts";
+import { callTools, type ModelCall, never, reply, scriptedModel, type Step, write } from "./model.ts";
 
 const PASSED: CheckResult = { status: "passed" };
 const BROKEN: CheckResult = { status: "failed", output: "src/a.ts(1,1): error TS2304: no-such-name" };
@@ -28,7 +28,7 @@ const BROKEN: CheckResult = { status: "failed", output: "src/a.ts(1,1): error TS
 async function start(steps: Step[], results: (CheckResult | (() => Promise<CheckResult>))[], timeoutMs = 10_000) {
   const model = scriptedModel(...steps);
   const queuePrefix = `${testConfig.queuePrefix}:${randomUUID()}`;
-  const config = { ...testConfig, queuePrefix, checkTimeoutMs: timeoutMs };
+  const config = { ...testConfig, queuePrefix, checkTimeoutMs: timeoutMs, aiSilenceMs: 200 };
   const app = await buildApp(config, { model });
   onTestFinished(() => app.close());
   const internal = await buildInternalServer(app, config);
@@ -228,6 +228,19 @@ describe("a message that thinks", () => {
     await reserveTokens(app.prisma, { userId: ada.userId, projectId: null, turnId: randomUUID(), model: "m", tokens });
     expect((await think()).at(-1)?.event).toBe("snapshot");
     expect(model.doStreamCalls).toHaveLength(2);
+  });
+
+  it("is saved, not discarded, if the model goes silent during a fix", async () => {
+    const silent: Step = async function* () {
+      yield* [write("a.ts", "half")];
+      await never();
+    };
+    const content = uniqueContent();
+    const { think, workspace } = await start([callTools([write("a.ts", content)]), reply(), silent], [BROKEN]);
+    const events = await think();
+    expect(events.at(-1)?.event).toBe("snapshot");
+    expect(events).toContainEqual({ event: "usage", data: expect.objectContaining({ wasCutShort: true }) as unknown });
+    expect(await readContent(workspace, "a.ts")).toBe(content);
   });
 
   it("is discarded if the provider fails during a fix, and does not use up a message", async () => {

@@ -1,6 +1,6 @@
 import { previewTicketResponseSchema } from "@forge/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Globe, Laptop, LoaderCircle, type LucideIcon, Play, RotateCw, Smartphone, Tablet } from "lucide-react";
+import { Check, Globe, Laptop, LoaderCircle, type LucideIcon, Play, RotateCw, Smartphone, Sparkles, Square, Tablet } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useApi } from "../../app/services.ts";
 import { Button } from "../../components/ui/Button.tsx";
@@ -9,7 +9,7 @@ import { Tip } from "../../components/ui/Tip.tsx";
 import { cn } from "../../lib/cn.ts";
 import { hasCode, messageOf } from "../../lib/http.ts";
 import { keys } from "../../lib/query-keys.ts";
-import type { Deploy, DeployStep } from "./useDeploy.ts";
+import type { Deploy, DeployFailure, DeployStep } from "./useDeploy.ts";
 
 /** The proxy's cookie lasts an hour, and use does not extend it (D53). */
 const RENEW_AFTER_MS = 50 * 60_000;
@@ -43,7 +43,52 @@ function Empty({ icon, title, children }: { icon: ReactNode; title: string; chil
   );
 }
 
-function Progress({ step }: { step: DeployStep }) {
+function StopButton({ onStop, className }: { onStop: () => Promise<unknown>; className?: string }) {
+  const [isStopping, setIsStopping] = useState(false);
+  const stop = async () => {
+    setIsStopping(true);
+    await onStop();
+    setIsStopping(false);
+  };
+  return (
+    <Button size="sm" aria-label="Stop preview" className={className} disabled={isStopping} onClick={() => { void stop(); }}>
+      <Square className="size-2.5 fill-current" />Stop
+    </Button>
+  );
+}
+
+/** Why the last deploy failed, with what the app printed, if that can help. */
+function Failure({ failure: { message, output }, isBusy, onFix }: {
+  failure: DeployFailure;
+  isBusy: boolean;
+  onFix: ((failure: DeployFailure) => void) | undefined;
+}) {
+  const canFix = output !== undefined && onFix !== undefined;
+  return (
+    <div className="m-2 flex flex-col gap-2">
+      <Notice
+        actions={canFix && (
+          <Button size="sm" disabled={isBusy} onClick={() => { onFix({ message, output }); }}>
+            <Sparkles className="size-3.5" />Fix with AI
+          </Button>
+        )}
+      >
+        {message}
+      </Notice>
+      {output !== undefined && (
+        <pre
+          aria-label="What the app printed"
+          tabIndex={0}
+          className="max-h-48 overflow-auto rounded-xl border border-line bg-surface p-3 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-fg-2 outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          {output}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function Progress({ step, onStop }: { step: DeployStep; onStop: (() => Promise<unknown>) | undefined }) {
   const current = STEPS.findIndex((one) => one.step === step);
   return (
     <Empty icon={<LoaderCircle className="size-5 animate-spin" />} title="Starting your preview">
@@ -63,6 +108,7 @@ function Progress({ step }: { step: DeployStep }) {
           </li>
         ))}
       </ol>
+      {onStop && <StopButton onStop={onStop} className="mt-6" />}
     </Empty>
   );
 }
@@ -93,13 +139,13 @@ function DevicePicker({ device, onChange }: { device: Device; onChange: (device:
 /** The running preview, if there is one. Every time this appears it asks for a ticket of its own. */
 function Frame({
   projectId,
-  isBehind,
   onDeploy,
+  onStop,
 }: {
   projectId: string;
-  isBehind: boolean;
-  /** Undefined for viewers. */
+  /** Undefined for viewers, as is `onStop`. */
   onDeploy: (() => void) | undefined;
+  onStop: (() => Promise<boolean>) | undefined;
 }) {
   const api = useApi();
   const [use] = useState(() => crypto.randomUUID());
@@ -153,11 +199,9 @@ function Frame({
             <RotateCw className="size-4" />
           </Button>
         </Tip>
-        {onDeploy && <Button look={isBehind ? "primary" : "outline"} size="sm" onClick={onDeploy}>Deploy again</Button>}
+        {onStop && <StopButton onStop={async () => { if (await onStop()) await ticket.refetch(); }} />}
+        {onDeploy && <Button size="sm" onClick={onDeploy}>Deploy again</Button>}
       </div>
-      {isBehind && (
-        <Notice tone="warn" className="m-2 mb-0">This preview does not include the latest version.</Notice>
-      )}
       {ticket.error && (
         <Notice className="m-2" actions={<Button size="sm" onClick={reload}>Try again</Button>}>{messageOf(ticket.error)}</Notice>
       )}
@@ -187,19 +231,22 @@ function Frame({
 
 export function PreviewPanel({
   projectId,
-  deploy: { state, reconnect },
-  isBehind,
+  deploy: { state, reconnect, stop },
+  isGenerating,
   onDeploy,
+  onFix,
 }: {
   projectId: string;
   deploy: Deploy;
-  isBehind: boolean;
-  /** Undefined for viewers. */
+  isGenerating: boolean;
+  /** Undefined for viewers, as is `onFix`. */
   onDeploy: (() => void) | undefined;
+  onFix: ((failure: DeployFailure) => void) | undefined;
 }) {
+  const onStop = onDeploy && stop;
   return (
     <section aria-label="Live preview" className="flex h-full flex-col">
-      {state.status === "running" && <Progress step={state.step} />}
+      {state.status === "running" && <Progress step={state.step} onStop={state.jobId === undefined ? undefined : onStop} />}
       {state.status === "disconnected" && (
         <Notice
           tone="warn"
@@ -211,8 +258,8 @@ export function PreviewPanel({
       )}
       {state.status === "idle" && (
         <>
-          {state.error !== undefined && <Notice className="m-2">{state.error}</Notice>}
-          <Frame projectId={projectId} isBehind={isBehind} onDeploy={onDeploy} />
+          {state.failure && <Failure failure={state.failure} isBusy={isGenerating} onFix={onFix} />}
+          <Frame projectId={projectId} onDeploy={onDeploy} onStop={onStop} />
         </>
       )}
     </section>

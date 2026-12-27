@@ -3,10 +3,10 @@ import type { FastifyInstance } from "fastify";
 import { CHAT_RATE_LIMIT } from "../../plugins/rate-limit.ts";
 import { listMessages } from "./messages.ts";
 import type { ChatModel } from "./model.ts";
-import { createChatService } from "./service.ts";
+import { type ChatLimits, createChatService } from "./service.ts";
 
-export function registerChatRoutes(app: FastifyInstance, model: ChatModel | undefined, checkTimeoutMs: number): void {
-  const chat = createChatService(app, checkTimeoutMs);
+export function registerChatRoutes(app: FastifyInstance, model: ChatModel | undefined, limits: ChatLimits): void {
+  const chat = createChatService(app, limits);
   // Before the server waits for open connections, because a turn holds one.
   app.addHook("preClose", () => chat.close());
 

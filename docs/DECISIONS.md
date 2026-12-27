@@ -106,7 +106,9 @@ One request wins the race; the other counts as reuse, so both end up signed out.
 
 ## D22: The auth limit of 10 requests a minute per IP is counted separately for each route
 
-**Why:** Reloading the page a few times calls refresh, and should not lock anyone out of login.
+Refresh allows 120, because every page load is one and an office can share an address.
+
+**Why:** Reloading the page a few times calls refresh, and should not lock anyone out of login, nor out of the app. A refresh token is a long random value, so a higher limit helps nobody to guess one.
 
 ## D23: The path guard is the first `onRequest` hook, not a step before the router
 
@@ -224,7 +226,7 @@ A stream sends every step up to the current one, so a client can connect late or
 
 ## D45: An edit pushes everything that changed since the last push, one push at a time
 
-Edits made during a deploy are pushed when it is ready. A changed `package.json` or lockfile also runs `npm install`. As in SPEC 3.2, only manual edits cause a push; the changes of AI turns and restores arrive with the next edit or deploy.
+Edits made during a deploy are pushed when it is ready. A changed `package.json` or lockfile also runs `npm install`. AI turns and restores push too, once they are committed (D95).
 
 **Why:** Sending single files could apply two quick edits in the wrong order.
 
@@ -334,7 +336,7 @@ The editor remembers the file's hash. If the head moved but this file did not ch
 
 ## D65: The preview gets a new ticket after 50 minutes, by loading it again
 
-A preview is only opened once its tab has been looked at. When an AI turn or a restore makes it out of date (D45), the panel says so and offers a new deploy.
+A preview is only opened once its tab has been looked at. AI turns and restores reach it like edits do (D95).
 
 **Why:** The cookie lasts an hour (D53). Its WebSocket ends then anyway, upon which Vite's client reloads the page, so a hidden second frame would not save the app's state either. An open preview keeps its sandbox alive (D54), hence not before it is wanted.
 
@@ -511,3 +513,27 @@ Think is a choice per message. The model then thinks harder (`reasoning: "high"`
 - A check lives in Redis for as long as somebody waits for it. It has no `SandboxSession`, no route, and does not count towards the 2 previews. The runner does two at once, in a queue of their own.
 
 **Why:** If checking were a tool, the model could skip it, and deciding would cost tokens. The build costs none, but fixes do, so the user decides, and every reply shows what it cost. Broken work is saved because the user has paid for it and can go on from there; it can also be rolled back. The costs: a check takes about as long as starting a preview, and it needs capacity for two more sandboxes on each runner. It finds what stops a build, and not a page that is blank or a button that does nothing.
+
+## D95: A committed AI turn or restore is pushed to the running preview
+
+It uses the same push as a manual edit (D45), after the commit and before the client hears of the snapshot. Nothing that is still staged is pushed.
+
+**Why:** SPEC 3.2 only asked for manual edits, but a preview that ignores what the AI has just built looks broken. The cost: if the push itself fails, for example because npm refuses a new dependency, the panel does not say so. Vite then shows the missing import in the preview, and "Deploy again" gives the full error.
+
+## D96: Any editor can stop the project's preview
+
+`DELETE /deploy` ends the live session, also one that is still starting, and then has the sandbox removed (D41). It answers 204 if there is none. The refusal at the cap names the projects whose previews are running.
+
+**Why:** With a cap of two, the only way to free a place was to wait 30 minutes or delete a project. It takes no user lock (D40), because it only ever frees a place.
+
+## D97: A failed deploy shows what the app printed, but only if the app is what failed
+
+The runner reports the last 4,000 characters of `npm install` or of the dev server. The API keeps them in Redis for an hour and sends them with the `failed` event. The web app shows them as text and offers editors "Fix with AI", which sends them as an ordinary chat message. If npm could not be reached, or did not finish in time, the code is `NETWORK_FAILED`: there is no output and no such button, and the message says that the connection is the reason.
+
+**Why:** "npm install failed" does not help anybody to repair it. Sending a lost connection to the AI would spend tokens on an app that has no fault. Redis rather than a column, because the text matters for minutes; if it is lost, the message is still there. An install that hangs in a script of the app's own is wrongly put down to the connection.
+
+## D98: A step of the model that goes silent starts over, up to twice
+
+Silent means no output for 60 seconds (`AI_SILENCE_SECONDS`), then 120 and 180 on the next tries, and one stage longer in a message that thinks. The steps that had finished stay. What the silent one had sent is undone, in the changeset and, by `event: retry`, in the browser. After the third time the turn fails as before, except during a fix (D94), where the work is saved with a warning.
+
+**Why:** The provider sometimes stops in the middle, and a turn then hung for 10 minutes and lost everything. The time grows because Gemini sends a file in one piece, so a long one is also silent while it is written. Each try is charged by an estimate, as the provider bills calls that we end (D36).

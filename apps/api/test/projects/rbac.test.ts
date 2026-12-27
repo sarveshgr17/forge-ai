@@ -92,6 +92,7 @@ const ROUTES: Row[] = [
     body: () => ({ message: "Hi" }),
   },
   { method: "POST", url: "/api/projects/:projectId/deploy", role: "EDITOR", success: 202 },
+  { method: "DELETE", url: "/api/projects/:projectId/deploy", role: "EDITOR", success: 204 },
   { method: "GET", url: "/api/projects/:projectId/deploy/:jobId/stream", role: "VIEWER", success: 200 },
   { method: "POST", url: "/api/projects/:projectId/preview-ticket", role: "VIEWER", success: 200 },
 ];

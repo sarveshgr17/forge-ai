@@ -164,6 +164,7 @@ export function describeProviderContract(name: string, createHarness: () => Harn
       await expect(provider.waitUntilReady(sessionId)).rejects.toMatchObject({
         code: "START_FAILED",
         message: expect.stringContaining("the-reason") as string,
+        output: expect.stringContaining("the-reason") as string,
       });
     });
 

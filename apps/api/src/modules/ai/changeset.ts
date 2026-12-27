@@ -9,6 +9,8 @@ export interface Changeset {
   read: (path: string) => Promise<string>;
   write: (path: string, content: string) => void;
   delete: (path: string) => void;
+  /** Returns a function that takes back every change made after this. */
+  mark: () => () => void;
   /** Stores new content, and returns the complete new tree, or null if nothing changed. */
   store: () => Promise<FileEntry[] | null>;
 }
@@ -59,6 +61,18 @@ export function createChangeset(base: FileEntry[], blobs: BlobStore): Changeset 
       if (sizeOf(path) === undefined) throw notFound();
       staged.delete(path);
       kept.delete(path);
+    },
+
+    mark() {
+      const [keptThen, stagedThen] = [[...kept], [...staged]];
+      const reset = <Value>(map: Map<string, Value>, entries: [string, Value][]) => {
+        map.clear();
+        for (const [path, value] of entries) map.set(path, value);
+      };
+      return () => {
+        reset(kept, keptThen);
+        reset(staged, stagedThen);
+      };
     },
 
     async store() {

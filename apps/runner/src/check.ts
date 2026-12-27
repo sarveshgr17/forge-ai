@@ -1,12 +1,8 @@
-import { stripVTControlCharacters } from "node:util";
-import { type CheckJob, type CheckResult, MAX_CHECK_OUTPUT } from "@forge/shared";
+import type { CheckJob, CheckResult } from "@forge/shared";
 import type { Deps } from "./deploy.ts";
-import { SandboxError } from "./providers/types.ts";
+import { printable, SandboxError } from "./providers/types.ts";
 
-const failed = (output: string): CheckResult => ({
-  status: "failed",
-  output: stripVTControlCharacters(output).slice(-MAX_CHECK_OUTPUT).toWellFormed(),
-});
+const failed = (output: string): CheckResult => ({ status: "failed", output: printable(output) });
 
 /**
  * Builds an app that is not saved yet, in a sandbox that lives only for this. Nobody can open

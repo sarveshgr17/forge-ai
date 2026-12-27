@@ -21,6 +21,8 @@ export interface Meter {
   startStep: () => void;
   onPart: (part: TextStreamPart<ChatTools>) => void;
   endStep: (step: StepResult<ChatTools>) => void;
+  /** Counts a step that we ended and that starts over. */
+  cutStep: () => void;
   /** Text of ours that the next prompt has in addition. */
   addPrompt: (text: string) => void;
   /** What the turn needs in total if it takes one more step. */
@@ -40,6 +42,17 @@ export function createMeter(firstPrompt: string): Meter {
   const outputEstimate = () => estimateTokens(step?.output.join("") ?? "");
   /** Too low, because the provider shows a summary and bills all of it. */
   const thinkingEstimate = () => estimateTokens(step?.thinking.join("") ?? "");
+
+  const total = (wasCut: boolean) => {
+    if (!step || (!wasCut && step.output.length === 0 && step.thinking.length === 0)) return { ...used };
+    return {
+      ...used,
+      promptTokens: used.promptTokens + promptTokens,
+      completionTokens: used.completionTokens + outputEstimate(),
+      thinkingTokens: used.thinkingTokens + thinkingEstimate(),
+      isEstimated: true,
+    };
+  };
 
   return {
     startStep() {
@@ -80,6 +93,11 @@ export function createMeter(firstPrompt: string): Meter {
       promptTokens += estimateTokens(JSON.stringify(response.messages));
     },
 
+    cutStep() {
+      Object.assign(used, total(true));
+      step = undefined;
+    },
+
     addPrompt(text) {
       promptTokens += estimateTokens(text);
     },
@@ -87,15 +105,6 @@ export function createMeter(firstPrompt: string): Meter {
     tokensWithNextStep: () =>
       used.promptTokens + used.completionTokens + used.thinkingTokens + promptTokens + MAX_OUTPUT_TOKENS,
 
-    total(wasCut) {
-      if (!step || (!wasCut && step.output.length === 0 && step.thinking.length === 0)) return { ...used };
-      return {
-        ...used,
-        promptTokens: used.promptTokens + promptTokens,
-        completionTokens: used.completionTokens + outputEstimate(),
-        thinkingTokens: used.thinkingTokens + thinkingEstimate(),
-        isEstimated: true,
-      };
-    },
+    total,
   };
 }

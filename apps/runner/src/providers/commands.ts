@@ -8,12 +8,10 @@ export const PORT = 5173;
 const SYNC_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 4 * 60_000;
 const INSTALL_ATTEMPTS = 3;
-/**
- * Not the app's fault, and likely to work the next time. The connection to the registry failed,
- * as npm itself does not retry a download that breaks off. Or esbuild's installer ran a file
- * that was still open for writing (ETXTBSY).
- */
-const PASSING_ERROR = /\bETXTBSY\b|^npm error code (ECONNRESET|ECONNREFUSED|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|EAI_AGAIN|ENOTFOUND)$/m;
+/** The connection to the registry failed. npm itself does not retry a download that breaks off. */
+const NETWORK_ERROR = /^npm error code (ECONNRESET|ECONNREFUSED|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|EAI_AGAIN|ENOTFOUND)$/m;
+/** An installer, such as esbuild's, ran a file that was still open for writing. It works the next time. */
+const BUSY_ERROR = /\bETXTBSY\b/;
 const BUILD_TIMEOUT_MS = 90_000;
 const READY_TIMEOUT_MS = 60_000;
 
@@ -126,12 +124,15 @@ export function createCommands(
         // The cache stays between attempts, so each goes on from what the last one downloaded.
         const options = { timeoutMs: Math.max(1, endsAt - Date.now()), env };
         const { exitCode, output } = await run(sessionId, command, options).catch((cause: unknown) => {
-          throw new SandboxError("INSTALL_FAILED", "npm install did not finish", { cause });
+          throw new SandboxError("NETWORK_FAILED", "npm install did not finish", { cause });
         });
         if (exitCode === 0) break;
-        const isPassing = PASSING_ERROR.test(output);
+        const isNetwork = NETWORK_ERROR.test(output);
+        const isPassing = isNetwork || BUSY_ERROR.test(output);
         if (isPassing && attempt < INSTALL_ATTEMPTS) continue;
-        throw new SandboxError("INSTALL_FAILED", `npm install failed: ${output}`, isPassing ? {} : { output });
+        const code = isNetwork ? "NETWORK_FAILED" : "INSTALL_FAILED";
+        // Without the output if the app is not to blame.
+        throw new SandboxError(code, `npm install failed: ${output}`, isPassing ? {} : { output });
       }
       await run(sessionId, ["rm", "-rf", "/tmp/npm-cache"], { timeoutMs: 10_000 }); // it takes up memory
     },
@@ -160,7 +161,7 @@ export function createCommands(
       if (!failure) return;
       const tail = ["tail", "-c", "2000", "/tmp/dev.log"];
       const { output } = await run(sessionId, tail, { timeoutMs: 5000 }).catch(() => ({ output: "" }));
-      throw new SandboxError("START_FAILED", `The app did not start: ${output}`, failure);
+      throw new SandboxError("START_FAILED", `The app did not start: ${output}`, { ...failure, output });
     },
   };
 }

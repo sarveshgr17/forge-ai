@@ -9,6 +9,7 @@ import {
   type SandboxFiles,
 } from "@forge/shared";
 import type { FastifyBaseLogger } from "fastify";
+import type { Redis } from "ioredis";
 import type { Prisma, SandboxProviderKind, SandboxSession } from "../../generated/prisma/client.ts";
 import type { Jobs } from "../../lib/jobs.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
@@ -30,10 +31,15 @@ export interface SandboxSettings {
 export interface Sandboxes {
   /** Replaces the project's sandbox by a new one with the current head. */
   deploy: (request: { projectId: string; userId: string }) => Promise<SandboxSession>;
+  /** Ends the project's preview, if it has one. */
+  stop: (projectId: string) => Promise<void>;
   /** Has a sandbox removed whose session was deleted. */
   remove: (session: SandboxSession) => Promise<void>;
   /** Sends the head to the project's sandbox, if it has one. Never fails. */
   push: (projectId: string) => Promise<void>;
+
+  /** What the app printed before its deploy failed, if that is known. Never fails. */
+  outputOf: (sessionId: string) => Promise<string | undefined>;
 
   // For the runner:
   report: (sessionId: string, input: ReportStatusInput) => Promise<ReportStatusResult>;
@@ -51,6 +57,10 @@ export interface Sandboxes {
 /** Long enough for the runner to start each download, and no longer. */
 const URL_TTL_S = 120;
 
+/** Nobody looks at why a deploy failed after this. */
+const OUTPUT_TTL_S = 3600;
+const outputKey = (sessionId: string) => `forge:deploy-output:${sessionId}`;
+
 const SLUG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 export const createSlug = (): string =>
   Array.from({ length: 24 }, () => SLUG_ALPHABET[randomInt(SLUG_ALPHABET.length)]).join("");
@@ -66,6 +76,7 @@ const notFound = () => new DomainError("NOT_FOUND", "Sandbox not found");
 export function createSandboxes(
   {
     prisma,
+    redis,
     blobs,
     jobs,
     signals,
@@ -73,6 +84,7 @@ export function createSandboxes(
     log,
   }: {
     prisma: PrismaClient;
+    redis: Redis;
     blobs: BlobStore;
     jobs: Jobs;
     signals: Signals;
@@ -115,13 +127,30 @@ export function createSandboxes(
       await extend(session);
       await jobs.sync({ sessionId: session.id });
     } catch (error) {
-      log.warn({ err: error, projectId }, "Could not push an edit to the sandbox");
+      log.warn({ err: error, projectId }, "Could not push a new version to the sandbox");
     }
   }
 
   return {
     remove,
     push,
+
+    async stop(projectId) {
+      const ended = await prisma.sandboxSession.updateManyAndReturn({
+        where: { projectId, endedAt: null },
+        data: { status: "STOPPED", endedAt: new Date() },
+      });
+      await Promise.all(ended.map(remove));
+    },
+
+    async outputOf(sessionId) {
+      try {
+        return (await redis.get(outputKey(sessionId))) ?? undefined;
+      } catch (error) {
+        log.warn({ err: error, sessionId }, "Could not read why a deploy failed");
+        return undefined;
+      }
+    },
 
     async deploy({ projectId, userId }) {
       const { session, replaced } = await prisma.$transaction(async (tx) => {
@@ -133,9 +162,14 @@ export function createSandboxes(
           where: { projectId, endedAt: null },
           data: { status: "STOPPED", endedAt: new Date() },
         });
-        const active = await tx.sandboxSession.count({ where: { userId, endedAt: null } });
-        if (active >= maxPerUser) {
-          const message = `You can have ${String(maxPerUser)} active previews. Wait until one ends.`;
+        const active = await tx.sandboxSession.findMany({
+          where: { userId, endedAt: null },
+          select: { project: { select: { name: true } } },
+          orderBy: { createdAt: "asc" },
+        });
+        if (active.length >= maxPerUser) {
+          const names = active.map(({ project }) => `“${project.name}”`).join(" and ");
+          const message = `You can have ${String(maxPerUser)} previews at a time. Stop one first: ${names}.`;
           throw new DomainError("SANDBOX_LIMIT_REACHED", message);
         }
         const createdAt = new Date();
@@ -175,6 +209,13 @@ export function createSandboxes(
       let data: Prisma.SandboxSessionUpdateManyMutationInput;
       if (input.status === "FAILED") {
         data = { status: "FAILED", errorCode: input.errorCode, endedAt: new Date() };
+        const output = input.output?.toWellFormed().replaceAll("\0", "").trim();
+        if (output) {
+          // First, so that it is there when the clients hear of the failure.
+          await redis.set(outputKey(sessionId), output, "EX", OUTPUT_TTL_S).catch((error: unknown) => {
+            log.warn({ err: error, sessionId }, "Could not keep why a deploy failed");
+          });
+        }
       } else {
         where.status = { not: "READY" };
         data = { status: input.status };
@@ -197,7 +238,7 @@ export function createSandboxes(
         metrics.deploy(outcome, (Date.now() - updated.createdAt.getTime()) / 1000);
       }
       await signals.send(sessionId);
-      // Edits made during the deploy. Nothing happens if there were none.
+      // Changes made during the deploy. Nothing happens if there were none.
       if (updated.status === "READY") await push(updated.projectId);
       return { accepted: true, status: updated.status };
     },

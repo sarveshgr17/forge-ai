@@ -31,6 +31,12 @@ export const chatEventSchema = z.discriminatedUnion("event", [
       step: z.int().positive(),
     }),
   }),
+  // The model went silent, so the step starts over. What it had sent does not count: its tools,
+  // files and thoughts, and the reply after `replyLength`.
+  z.object({
+    event: z.literal("retry"),
+    data: z.object({ step: z.int().positive(), replyLength: z.int().nonnegative() }),
+  }),
   // What the turn cost. Sent once, when it is over.
   z.object({
     event: z.literal("usage"),

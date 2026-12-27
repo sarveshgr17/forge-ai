@@ -1,7 +1,7 @@
 import type { DeployJob, ReportStatusInput, SandboxStatus } from "@forge/shared";
 import type { Logger } from "pino";
 import type { InternalApi } from "./api.ts";
-import { SandboxError, type SandboxProvider } from "./providers/types.ts";
+import { printable, SandboxError, type SandboxProvider } from "./providers/types.ts";
 import type { Routes } from "./routes.ts";
 
 export interface Deps {
@@ -63,9 +63,10 @@ export function createDeployer({ api, provider, routes, log }: Deps) {
         log.info({ sessionId, status: error.status }, "A deploy was cancelled");
         return;
       }
-      const errorCode = error instanceof SandboxError ? error.code : "PROVISION_FAILED";
+      const { code: errorCode, output } =
+        error instanceof SandboxError ? error : { code: "PROVISION_FAILED" as const, output: undefined };
       // Last, so that a client that sees the failure can deploy again at once.
-      await api.report(sessionId, { status: "FAILED", errorCode });
+      await api.report(sessionId, { status: "FAILED", errorCode, ...(output !== undefined && { output: printable(output) }) });
       throw error;
     }
   };

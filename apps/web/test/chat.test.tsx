@@ -295,3 +295,30 @@ it("does not warn if the last step was a reply", async () => {
   await screen.findByText("Committed snapshot v2");
   expect(screen.queryByText(/ran out of steps/)).toBeNull();
 });
+
+it("starts a step over when the AI went silent, and forgets what the step had sent", async () => {
+  const { project, push, end, send } = await start();
+  await send();
+  push({ event: "message", data: { delta: "First." } });
+  push({ event: "tool", data: { toolCallId: "1", name: "write_file", status: "completed", step: 1, paths: ["src/Cart.tsx"] } });
+  push({ event: "file", data: { action: "write", path: "src/Cart.tsx", content: "cart" } });
+  push({ event: "tool", data: { toolCallId: "2", name: "write_file", status: "completed", step: 2, paths: ["src/Half.tsx"] } });
+  push({ event: "file", data: { action: "write", path: "src/Half.tsx", content: "half" } });
+  push({ event: "message", data: { delta: " Now the" } });
+  await screen.findByRole("button", { name: "Open src/Half.tsx" });
+
+  push({ event: "retry", data: { step: 2, replyLength: 6 } });
+  await screen.findByText("The AI went silent. Trying again…");
+  await screen.findByText("First.");
+  expect(screen.queryByRole("button", { name: "Open src/Half.tsx" })).toBeNull();
+  expect(button("Open src/Cart.tsx")).toBeDefined();
+  expect(document.querySelectorAll("[data-tool]")).toHaveLength(1);
+
+  push({ event: "message", data: { delta: " Done." } });
+  await screen.findByText("First. Done.");
+  expect(screen.queryByText(/went silent/)).toBeNull();
+  const { id: snapshotId, version } = project.commit("AI", { "src/App.tsx": "a", "src/Cart.tsx": "cart" });
+  push({ event: "snapshot", data: { snapshotId, version } });
+  end();
+  await screen.findByRole("button", { name: "Send" });
+});

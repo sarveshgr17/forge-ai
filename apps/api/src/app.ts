@@ -104,7 +104,7 @@ export async function buildApp(
   registerPreviewTicketRoute(app, config.preview);
   registerFileRoutes(app);
   registerSnapshotRoutes(app);
-  registerChatRoutes(app, model, config.checkTimeoutMs);
+  registerChatRoutes(app, model, config);
   const { stripe: stripeConfig, webOrigin } = config;
   await registerBillingRoutes(app, { config: stripeConfig, webOrigin, client: stripe });
   startSweep(app);

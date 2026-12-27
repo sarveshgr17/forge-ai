@@ -1,9 +1,9 @@
 import type { AddressInfo } from "node:net";
 import { type ChatEvent, chatEventSchema, type Project } from "@forge/shared";
-import type { MockLanguageModelV4 } from "ai/test";
 import type { FastifyInstance } from "fastify";
 import { onTestFinished, vi } from "vitest";
 import { buildApp } from "../../src/app.ts";
+import type { ChatModel } from "../../src/modules/ai/model.ts";
 import { type Actor, createActor, createProject, testConfig } from "../helpers.ts";
 
 export const chatUrl = (projectId: string) => `/api/projects/${projectId}/chat/stream`;
@@ -15,8 +15,8 @@ export interface Workspace {
 }
 
 /** An app that uses this model, and a project to chat in. */
-export async function startWorkspace(model: MockLanguageModelV4): Promise<Workspace> {
-  const app = await buildApp(testConfig, { model });
+export async function startWorkspace(model: ChatModel, config = testConfig): Promise<Workspace> {
+  const app = await buildApp(config, { model });
   onTestFinished(() => app.close());
   await app.ready();
   const ada = await createActor(app);

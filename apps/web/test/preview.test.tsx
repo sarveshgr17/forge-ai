@@ -1,4 +1,4 @@
-import type { DeployEvent } from "@forge/shared";
+import type { ChatEvent, DeployEvent, ProjectRole } from "@forge/shared";
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { button, openProject } from "./render.tsx";
@@ -6,10 +6,10 @@ import { eventStream, FakeServer, failure, SLUG } from "./server.ts";
 
 afterEach(() => { vi.useRealTimers(); });
 
-async function start({ hasPreview = false, versions = 1 } = {}) {
+async function start({ hasPreview = false, versions = 1, role = "OWNER" }: { hasPreview?: boolean; versions?: number; role?: ProjectRole } = {}) {
   const server = new FakeServer();
   server.hasPreview = hasPreview;
-  const project = server.addProject();
+  const project = server.addProject("Shop", role);
   while (project.history.length < versions) project.commit("MANUAL", project.head.files);
   let stream = eventStream<DeployEvent>();
   server.on.set("GET /deploy/job-1/stream", () => {
@@ -118,20 +118,80 @@ it("offers to run it again once the preview has ended", async () => {
   expect(screen.queryByTitle("Preview")).toBeNull();
 });
 
-it("says when the preview lacks a restored version, which only a deploy brings", async () => {
-  const { server, user, end, push } = await start({ hasPreview: true, versions: 2 });
+it("does not ask for a new deploy after a restore, because the preview follows by itself", async () => {
+  const { user } = await start({ hasPreview: true, versions: 2 });
   await frame();
-  expect(screen.queryByText(/does not include/)).toBeNull();
   await user.click(button("History"));
   await user.click(await screen.findByRole("button", { name: "Restore version 1" }));
   await screen.findByRole("button", { name: "Restore version 2" });
   await user.keyboard("{Escape}");
-  await screen.findByText(/does not include/);
-
-  await user.click(button("Deploy again"));
-  await waitFor(() => { expect(server.callsTo("/stream")).toHaveLength(1); });
-  push({ event: "ready", data: { slug: SLUG } });
-  end();
-  await frame();
   expect(screen.queryByText(/does not include/)).toBeNull();
+  await screen.findByRole("button", { name: "Deploy again" });
+});
+
+it("stops a running preview", async () => {
+  const { server, user } = await start({ hasPreview: true });
+  await frame();
+  await user.click(button("Stop preview"));
+  await screen.findByRole("button", { name: "Run preview" });
+  expect(screen.queryByTitle("Preview")).toBeNull();
+  expect(server.calls.filter(({ method, path }) => method === "DELETE" && path.endsWith("/deploy"))).toHaveLength(1);
+});
+
+it("stops a preview that is still starting, without calling that a failure", async () => {
+  const { user, push } = await start();
+  await user.click(await screen.findByRole("button", { name: "Run preview" }));
+  push({ event: "installing", data: {} });
+  await waitFor(() => { expect(current()).toMatch(/Installing/); });
+  await user.click(button("Stop preview"));
+  await screen.findByRole("button", { name: "Run preview" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("says so when a preview could not be stopped, and keeps showing it", async () => {
+  const { server, user } = await start({ hasPreview: true });
+  await frame();
+  server.on.set("DELETE /deploy", () => failure("SERVICE_UNAVAILABLE", "Try that again later"));
+  await user.click(button("Stop preview"));
+  await screen.findByText("Try that again later");
+  await frame();
+});
+
+it("viewers cannot stop a preview", async () => {
+  await start({ hasPreview: true, role: "VIEWER" });
+  await frame();
+  expect(screen.queryByRole("button", { name: "Stop preview" })).toBeNull();
+});
+
+const FAILED: DeployEvent = {
+  event: "failed",
+  data: { code: "DEPLOY_FAILED", message: "npm install failed.", output: "E404 <b>no-such-package</b>" },
+};
+
+it("shows what the app printed, as text, and has the AI fix it", async () => {
+  const { server, user, push } = await start();
+  const chat = eventStream<ChatEvent>();
+  server.on.set("POST /chat/stream", () => chat.response);
+  await user.click(await screen.findByRole("button", { name: "Run preview" }));
+  push(FAILED);
+  await screen.findByText("E404 <b>no-such-package</b>");
+  await user.click(button("Fix with AI"));
+  await screen.findByRole("button", { name: "Stop" });
+  const [call] = server.callsTo("/chat/stream");
+  const { message } = call?.body as { message: string };
+  expect(message).toContain("npm install failed.");
+  expect(message).toContain("E404 <b>no-such-package</b>");
+  expect(message.length).toBeLessThan(8000);
+  // One turn at a time.
+  expect(button("Fix with AI")).toHaveProperty("disabled", true);
+  act(() => { chat.end(); });
+  await screen.findByRole("button", { name: "Send" });
+});
+
+it("does not offer the AI a failure that is not the app's", async () => {
+  const { user, push } = await start();
+  await user.click(await screen.findByRole("button", { name: "Run preview" }));
+  push({ event: "failed", data: { code: "DEPLOY_FAILED", message: "The connection to npm was lost." } });
+  await screen.findByText("The connection to npm was lost.");
+  expect(screen.queryByRole("button", { name: "Fix with AI" })).toBeNull();
 });

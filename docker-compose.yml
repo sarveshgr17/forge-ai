@@ -162,6 +162,7 @@ services:
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-gemini-3.8-flash}
+      AI_SILENCE_SECONDS: ${AI_SILENCE_SECONDS:-60}
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     read_only: true
