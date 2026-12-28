@@ -14,7 +14,6 @@ import { Redis } from "ioredis";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildApp } from "../../src/app.ts";
 import { buildInternalServer } from "../../src/internal/server.ts";
-import { MAX_THINK_TOKENS } from "../../src/modules/ai/meter.ts";
 import { DAILY_THINK_LIMIT, DAILY_TOKEN_LIMIT } from "../../src/modules/billing/plans.ts";
 import { reserveTokens } from "../../src/modules/billing/quota.ts";
 import { createActor, createProject, errorCode, INTERNAL_TOKEN, testConfig, uniqueContent } from "../helpers.ts";
@@ -25,10 +24,10 @@ const PASSED: CheckResult = { status: "passed" };
 const BROKEN: CheckResult = { status: "failed", output: "src/a.ts(1,1): error TS2304: no-such-name" };
 
 /** An app whose checks get these results in turn. The last one repeats. None: no runner is up. */
-async function start(steps: Step[], results: (CheckResult | (() => Promise<CheckResult>))[], timeoutMs = 10_000) {
+async function start(steps: Step[], results: (CheckResult | (() => Promise<CheckResult>))[], timeoutMs = 10_000, aiSilenceMs = 60_000) {
   const model = scriptedModel(...steps);
   const queuePrefix = `${testConfig.queuePrefix}:${randomUUID()}`;
-  const config = { ...testConfig, queuePrefix, checkTimeoutMs: timeoutMs, aiSilenceMs: 200 };
+  const config = { ...testConfig, queuePrefix, checkTimeoutMs: timeoutMs, aiSilenceMs };
   const app = await buildApp(config, { model });
   onTestFinished(() => app.close());
   const internal = await buildInternalServer(app, config);
@@ -206,27 +205,33 @@ describe("a message that thinks", () => {
     expect((await messages())[0]?.toolCalls?.at(-1)?.step).toBe(MAX_THINK_STEPS);
   });
 
-  it("stops before it could go over its own token limit, says so, and keeps the work", async () => {
+  it("may use as many tokens as the day has left", async () => {
     let i = 0;
     const edit: Step = (call) => writeA(String(++i), { input: 80_000, output: 100 })(call);
-    const { think, model, workspace, messages, ada, project } = await start([edit, edit, edit, edit, reply()], [PASSED]);
+    const { think, model, workspace } = await start([edit, edit, edit, edit, edit, reply()], [PASSED]);
     const events = await think();
+    expect(events.at(-2)).toEqual({ event: "usage", data: { tokens: 400_620 } });
+    expect(model.doStreamCalls).toHaveLength(6);
+    expect((await recordOf(workspace)).snapshots).toHaveLength(2);
+  });
+
+  it("still builds the app if the day's tokens run out in the middle", async () => {
+    const { think, app, ada, messages } = await start([writeA("a", { input: 60_000 }), reply()], [PASSED]);
+    const tokens = DAILY_TOKEN_LIMIT.FREE - 50_000;
+    await reserveTokens(app.prisma, { userId: ada.userId, projectId: null, turnId: randomUUID(), model: "m", tokens });
+    const events = await think();
+    expect(checksIn(events)).toEqual([["started", 1], ["passed", 1]]);
     expect(events.at(-1)?.event).toBe("snapshot");
-    expect(events.at(-2)).toMatchObject({ event: "usage", data: { wasCutShort: true } });
-    const [usage] = (await recordOf(workspace)).usage;
-    expect(usage?.chargedTokens).toBeLessThanOrEqual(MAX_THINK_TOKENS);
-    expect(usage?.reservedTokens).toBeLessThanOrEqual(MAX_THINK_TOKENS);
-    expect(model.doStreamCalls).toHaveLength(3);
-    expect((await messages())[0]).toMatchObject({ wasCutShort: true });
-    await chat(ada, project.id, "continue");
-    expect(JSON.stringify(model.doStreamCalls[3]?.prompt)).toContain("may be unfinished");
+    expect((await messages())[0]).toMatchObject({ wasCutShort: true, isOutOfTokens: true });
   });
 
   it("is saved, not discarded, if the day's tokens do not allow a fix", async () => {
     const { think, app, ada, model } = await start([writeA("bad", { input: 30_000 }), reply("Made it.", { input: 30_000 }), writeA("good")], [BROKEN]);
     const tokens = DAILY_TOKEN_LIMIT.FREE - 100_000;
     await reserveTokens(app.prisma, { userId: ada.userId, projectId: null, turnId: randomUUID(), model: "m", tokens });
-    expect((await think()).at(-1)?.event).toBe("snapshot");
+    const events = await think();
+    expect(events.at(-1)?.event).toBe("snapshot");
+    expect(events.at(-2)).toMatchObject({ data: { wasCutShort: true, isOutOfTokens: true } });
     expect(model.doStreamCalls).toHaveLength(2);
   });
 
@@ -236,7 +241,7 @@ describe("a message that thinks", () => {
       await never();
     };
     const content = uniqueContent();
-    const { think, workspace } = await start([callTools([write("a.ts", content)]), reply(), silent], [BROKEN]);
+    const { think, workspace } = await start([callTools([write("a.ts", content)]), reply(), silent], [BROKEN], 10_000, 600);
     const events = await think();
     expect(events.at(-1)?.event).toBe("snapshot");
     expect(events).toContainEqual({ event: "usage", data: expect.objectContaining({ wasCutShort: true }) as unknown });
@@ -265,12 +270,12 @@ describe("a message that thinks", () => {
   });
 });
 
-it("a normal message is neither checked nor told to think", async () => {
+it("a normal message thinks at medium, and is not checked", async () => {
   const { ada, project, checked, model, messages } = await start([writeA(), reply()], [PASSED]);
   const events = await chat(ada, project.id);
   expect(checksIn(events)).toEqual([]);
   expect(checked).toEqual([]);
-  expect(model.doStreamCalls[0]?.reasoning).not.toBe("high");
+  expect(model.doStreamCalls[0]?.reasoning).toBe("medium");
   expect(JSON.stringify(model.doStreamCalls[0]?.prompt)).toContain(`${String(MAX_TURN_STEPS)} steps`);
   const [assistant] = await messages();
   expect(assistant).toMatchObject({ isThink: false, tokens: 240, checks: [] });

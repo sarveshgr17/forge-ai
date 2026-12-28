@@ -39,5 +39,16 @@ export const MEMBER_LOOKUP_RATE_LIMIT = PER_USER;
 /** One count for all of the user's projects. */
 export const CHAT_RATE_LIMIT = PER_USER;
 
+/** What asks for the password again, or sends email. */
+export const ACCOUNT_RATE_LIMIT = PER_USER;
+
+/** Each builds an app. */
+export const PUBLISH_RATE_LIMIT = PER_USER;
+
 /** Checkout and portal, each of which makes something at Stripe. */
 export const BILLING_RATE_LIMIT = PER_USER;
+
+/** Each stores something. Nobody saves this often by hand. */
+export const SAVE_RATE_LIMIT: RateLimitOptions = { ...PER_USER, max: 120 };
+/** Each reads the whole project. */
+export const DOWNLOAD_RATE_LIMIT = PER_USER;

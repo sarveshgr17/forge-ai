@@ -1,6 +1,6 @@
-import { type ChatMessage, chatMessageSchema } from "@forge/shared";
+import { type ChatMessage, chatMessageSchema, type SnapshotDetail } from "@forge/shared";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowUp, FileX, Square } from "lucide-react";
+import { ArrowUp, Square } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useApi, useUser } from "../../app/services.ts";
 import { BRAND } from "../../brand/brand.ts";
@@ -12,16 +12,23 @@ import { messageOf } from "../../lib/http.ts";
 import { keys } from "../../lib/query-keys.ts";
 import { useAutoHeight } from "../../lib/useAutoHeight.ts";
 import { useSpeechInput } from "../../lib/useSpeechInput.ts";
+import { VerifyNotice } from "../auth/VerifyNotice.tsx";
+import { percentOf } from "../billing/percent.ts";
+import { UsageLine } from "../billing/UsageLine.tsx";
+import { useBilling } from "../billing/useBilling.ts";
 import { useMembers } from "../members/MembersDialog.tsx";
 import { isPrompt } from "../projects/prompt.ts";
 import { DictateButton, onEnter, TooLong } from "../projects/PromptBox.tsx";
-import { ThinkToggle, useThink } from "../projects/ThinkToggle.tsx";
-import { FileIcon } from "./FileIcon.tsx";
+import { type Think, ThinkToggle, useThink } from "../projects/ThinkToggle.tsx";
+import { activityOf } from "./activity.ts";
+import { ActivityDrawer, type FileAccess, ThoughtSummary } from "./ActivityDrawer.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { OutcomeLine, savedSteps, Timeline, UnfinishedNotice } from "./Timeline.tsx";
-import type { Generation, LiveTurn, Outcome, StagedFiles, TurnStep } from "./useGeneration.ts";
+import { savedSteps, UnfinishedNotice } from "./Timeline.tsx";
+import type { Generation, LiveTurn, Outcome, TurnStep } from "./useGeneration.ts";
 
 const PAGE = 50;
+/** What the server sets aside for a reply. With fewer left for the day it refuses a message. */
+const STEP_TOKENS = 32_768;
 
 const SUGGESTIONS = [
   "Build a to-do list that I can filter",
@@ -74,68 +81,53 @@ function outcomeOf({ status, snapshotId, snapshotVersion }: ChatMessage): Outcom
 }
 
 /** A reply that is over. `live` is what was seen of it here, which includes what the AI thought. */
-function SavedReply({ message, live }: { message: ChatMessage; live: TurnStep[] | undefined }) {
+function SavedReply({ message, live, files, cost, onContinue }: {
+  message: ChatMessage;
+  cost: string | undefined;
+  /** Only for the last message, and if there are tokens left. */
+  onContinue: (() => void) | undefined;
+  live: TurnStep[] | undefined;
+  files: FileAccess;
+}) {
   const steps = savedSteps(message.toolCalls, message.checks, live);
+  const activity = activityOf(steps, {}, false);
   return (
     <Reply>
-      <Timeline steps={steps} />
-      <Text>{message.content}</Text>
-      <OutcomeLine
+      <ThoughtSummary activity={activity} />
+      <ActivityDrawer
+        activity={activity}
         outcome={outcomeOf(message)}
+        cost={cost}
         isEmpty={message.content === "" && steps.length === 0}
-        tokens={message.tokens}
+        snapshotId={message.snapshotId}
+        files={files}
       />
+      <Text>{message.content}</Text>
       {message.status === "COMPLETED" && (
-        <UnfinishedNotice steps={steps} isThink={message.isThink} wasCutShort={message.wasCutShort} />
+        <UnfinishedNotice
+          steps={steps}
+          isThink={message.isThink}
+          wasCutShort={message.wasCutShort}
+          isOutOfTokens={message.isOutOfTokens}
+          onContinue={onContinue}
+        />
       )}
     </Reply>
   );
 }
 
-/** The files of the running turn. They can be read while the AI goes on. */
-function StagedList({ staged, onOpenFile }: { staged: StagedFiles; onOpenFile: (path: string) => void }) {
-  const files = Object.entries(staged);
-  if (files.length === 0) return null;
-  return (
-    <div className="animate-fade-in overflow-hidden rounded-xl border border-line bg-surface shadow-surface">
-      <p className="border-b border-line px-3 py-2 text-xs font-medium text-fg-2">
-        {files.length === 1 ? "1 file changed" : `${String(files.length)} files changed`}
-      </p>
-      <ul className="max-h-56 overflow-y-auto p-1">
-        {files.map(([path, content]) => (
-          <li key={path}>
-            {content === null ? (
-              <span className="flex h-7 items-center gap-2 px-2 font-mono text-xs text-fg-4">
-                <FileX className="size-[15px] shrink-0" /><span className="truncate line-through">{path}</span>
-              </span>
-            ) : (
-              <button
-                type="button"
-                aria-label={`Open ${path}`}
-                onClick={() => { onOpenFile(path); }}
-                className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left font-mono text-xs text-fg-2 transition-colors hover:bg-fg/[0.06] hover:text-fg"
-              >
-                <FileIcon path={path} /><span className="truncate">{path}</span>
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 function Live({
-  turn: { message, isThink, reply, steps, isThinking, isRetrying, outcome, tokens, wasCutShort },
+  turn: { message, isThink, reply, steps, isThinking, isRetrying, outcome, wasCutShort, isOutOfTokens },
   isRunning,
-  staged,
-  onOpenFile,
+  files,
+  cost,
 }: {
   turn: LiveTurn;
+  cost: string | undefined;
   isRunning: boolean;
-  staged: StagedFiles;
-  onOpenFile: (path: string) => void;
+  files: FileAccess;
 }) {
+  const activity = activityOf(steps, files.staged, isRunning);
   const isBusy = isThinking || steps.some(
     ({ toolCalls, check }) => check === "started" || toolCalls.some(({ status }) => status === "started"),
   );
@@ -143,13 +135,18 @@ function Live({
     <>
       <UserMessage>{message}</UserMessage>
       <Reply>
-        <Timeline steps={steps} isRunning={isRunning} isThinking={isThinking} />
-        <StagedList staged={staged} onOpenFile={onOpenFile} />
+        <ThoughtSummary activity={activity} isRunning={isRunning} isThinking={isThinking} />
+        <ActivityDrawer
+          activity={activity}
+          outcome={outcome}
+          cost={cost}
+          isEmpty={reply === "" && steps.length === 0}
+          files={files}
+        />
         <Text>{reply}</Text>
         {isRunning && !isBusy && !outcome && <p role="status" className="shimmer-text w-fit">{isRetrying ? "The AI went silent. Trying again…" : "Working…"}</p>}
-        {outcome && <OutcomeLine outcome={outcome} isEmpty={reply === "" && steps.length === 0} tokens={tokens} />}
         {(outcome?.type === "committed" || outcome?.type === "unchanged") && (
-          <UnfinishedNotice steps={steps} isThink={isThink} wasCutShort={wasCutShort} />
+          <UnfinishedNotice steps={steps} isThink={isThink} wasCutShort={wasCutShort} isOutOfTokens={isOutOfTokens} />
         )}
       </Reply>
     </>
@@ -158,6 +155,7 @@ function Live({
 
 function Composer({
   generation: { isRunning, send, stop },
+  think,
   text,
   onChange,
   firstPrompt,
@@ -165,14 +163,13 @@ function Composer({
   onFirstPrompt,
 }: {
   generation: Generation;
+  think: Think;
   text: string;
   onChange: (change: (text: string) => string) => void;
   firstPrompt: string | undefined;
   startsWithThink: boolean;
   onFirstPrompt: () => void;
 }) {
-  const [wantsThink, setWantsThink] = useState(startsWithThink);
-  const think = useThink(wantsThink, setWantsThink);
   const field = useRef<HTMLTextAreaElement>(null);
   useAutoHeight(field, text);
   const speech = useSpeechInput((phrase) => { onChange((typed) => (typed === "" ? phrase : `${typed} ${phrase}`)); });
@@ -239,6 +236,7 @@ function Composer({
 
 export function ChatPanel({
   projectId,
+  head,
   generation,
   canEdit,
   firstPrompt,
@@ -247,6 +245,7 @@ export function ChatPanel({
   onOpenFile,
 }: {
   projectId: string;
+  head: SnapshotDetail;
   generation: Generation;
   canEdit: boolean;
   /** Sent as soon as the project is open. */
@@ -257,11 +256,22 @@ export function ChatPanel({
   onOpenFile: (path: string) => void;
 }) {
   const [text, setText] = useState("");
+  const [wantsThink, setWantsThink] = useState(startsWithThink);
+  const think = useThink(wantsThink, setWantsThink);
+  const usage = useBilling().data?.usage;
   const user = useUser();
   const history = useMessages(projectId);
   const members = useMembers(projectId);
-  const { turn, isRunning, staged, error } = generation;
+  const { turn, isRunning, staged, error, send } = generation;
+  const hasTokens = !usage || usage.limitTokens - usage.usedTokens > STEP_TOKENS;
+  const costOf = (tokens = 0) => (usage && tokens > 0 ? percentOf(tokens, usage.limitTokens) : undefined);
+  const goOn = canEdit && user.isEmailVerified && !isRunning && hasTokens
+    ? () => { void send("continue", think.isOn); }
+    : undefined;
+  const files: FileAccess = { projectId, head, staged, onOpenFile };
   const messages = (history.data?.pages ?? []).flat().reverse();
+  /** The limit is the user's own, so what others used is no share of it. */
+  const ownTurns = new Set(messages.filter(({ authorId }) => authorId === user.id).map(({ turnId }) => turnId));
 
   // Once the turn has been saved and loaded, that is what is shown.
   const saved = isRunning || !turn
@@ -289,7 +299,8 @@ export function ChatPanel({
     <div className="flex h-full min-h-0 flex-col">
       <div
         ref={list}
-        className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-5"
+        // `relative` keeps what is positioned in here, such as hidden labels, from making the page scroll.
+        className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-5"
         onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
           isAtEnd.current = scrollHeight - scrollTop - clientHeight < 40;
         }}
@@ -331,22 +342,30 @@ export function ChatPanel({
               key={message.id}
               message={message}
               live={message.turnId === saved?.turnId ? turn?.steps : undefined}
+              files={files}
+              cost={ownTurns.has(message.turnId) ? costOf(message.tokens) : undefined}
+              onContinue={message === messages.at(-1) ? goOn : undefined}
             />
           ),
         )}
-        {live && <Live turn={live} isRunning={isRunning} staged={staged} onOpenFile={onOpenFile} />}
+        {live && <Live turn={live} isRunning={isRunning} files={files} cost={costOf(live.tokens)} />}
       </div>
       <div className="p-3 pt-0">
-        {error !== undefined && <Notice className="mb-2">{error}</Notice>}
+        {canEdit && <VerifyNotice className="mb-2" />}
+        {error !== undefined && user.isEmailVerified && <Notice className="mb-2">{error}</Notice>}
         {canEdit ? (
-          <Composer
-            generation={generation}
-            text={text}
-            onChange={setText}
-            firstPrompt={firstPrompt}
-            startsWithThink={startsWithThink}
-            onFirstPrompt={onFirstPrompt}
-          />
+          <>
+            <Composer
+              generation={generation}
+              think={think}
+              text={text}
+              onChange={setText}
+              firstPrompt={firstPrompt}
+              startsWithThink={startsWithThink}
+              onFirstPrompt={onFirstPrompt}
+            />
+            {usage && <UsageLine usage={usage} />}
+          </>
         ) : (
           <p className="py-2 text-center text-fg-3">You can read this project. Ask an owner if you want to edit it.</p>
         )}

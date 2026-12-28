@@ -22,7 +22,7 @@ export function useThink(isWanted: boolean, onChange: (isWanted: boolean) => voi
 export function ThinkToggle({ think: { isOn, left, toggle } }: { think: Think }) {
   const rest = left === undefined ? "" : left === 0 ? " · none left until midnight UTC" : ` · ${String(left)} left today`;
   return (
-    <Tip label="Thinks harder, and fixes build errors before saving. Uses more tokens.">
+    <Tip label="Thinks harder, and fixes build errors before saving. Uses more of your daily limit.">
       <Button
         look="quiet"
         size="sm"

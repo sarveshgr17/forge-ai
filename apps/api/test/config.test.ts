@@ -16,6 +16,7 @@ it.each([
   "PREVIEW_API_TOKEN",
   "PREVIEW_SECRET",
   "PREVIEW_URL",
+  "SITES_URL",
 ])(
   "names %s when it is missing or empty",
   (name) => {
@@ -45,6 +46,19 @@ it("refuses a short internal token, without printing it", () => {
 it("refuses the same token for the runner and the preview proxy", () => {
   const load = () => loadConfig({ ...testEnv, PREVIEW_API_TOKEN: testEnv.INTERNAL_API_TOKEN });
   expect(load).toThrow("PREVIEW_API_TOKEN");
+});
+
+it("needs an address for email and a sender, unless email is switched off", () => {
+  const env = { ...testEnv, EMAIL_DISABLED: undefined };
+  expect(() => loadConfig(env)).toThrow("SMTP_URL");
+  expect(() => loadConfig({ ...env, SMTP_URL: "smtp://mail.test:25" })).toThrow("EMAIL_FROM");
+  const { mail } = loadConfig({ ...env, SMTP_URL: "smtp://mail.test:25", EMAIL_FROM: "a@b.test" });
+  expect(mail).toEqual({ smtpUrl: "smtp://mail.test:25", from: "a@b.test" });
+  expect(loadConfig(testEnv).mail).toBeNull();
+});
+
+it("refuses to publish apps where the previews are", () => {
+  expect(() => loadConfig({ ...testEnv, SITES_URL: testEnv.PREVIEW_URL })).toThrow("SITES_URL");
 });
 
 it("refuses a preview URL with a path", () => {

@@ -316,7 +316,5 @@ docker compose up -d --build --wait && pnpm typecheck && pnpm lint && pnpm test 
 
 ## Known limits in v1.0
 
-- **No email verification or password reset.** The spec does not include them, so an account does not prove ownership of its email address.
 - **Members must already have an account.** There is no invitation table, so an owner can learn whether an email is registered. Rate limiting reduces this.
-- **Unreferenced S3 blobs are not deleted.** Safe garbage collection needs its own design; the `sha256` index is there for it.
 - **Docker sandboxes share the host kernel.** They are for local use and CI only; production uses gVisor.

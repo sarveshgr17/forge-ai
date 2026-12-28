@@ -23,6 +23,10 @@ const envSchema = z.object({
   PREVIEW_URL: z
     .url({ protocol: /^https?$/ })
     .refine((value) => URL.parse(value)?.origin === value, "Must be an origin, with no path"),
+  /** The same for published apps, which everybody may open. */
+  SITES_URL: z
+    .url({ protocol: /^https?$/ })
+    .refine((value) => URL.parse(value)?.origin === value, "Must be an origin, with no path"),
 });
 
 export interface Config {
@@ -33,6 +37,7 @@ export interface Config {
   api: { url: string; token: string };
   secret: string;
   baseUrl: string;
+  sitesUrl: string;
   telemetry: { metricsToken: string; metricsPort: number; otlpEndpoint: string; sampleRatio: number };
 }
 
@@ -51,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     api: { url: data.INTERNAL_API_URL, token: data.PREVIEW_API_TOKEN },
     secret: data.PREVIEW_SECRET,
     baseUrl: data.PREVIEW_URL,
+    sitesUrl: data.SITES_URL,
     telemetry: {
       metricsToken: data.METRICS_TOKEN,
       metricsPort: data.METRICS_PORT,

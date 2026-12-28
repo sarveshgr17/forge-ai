@@ -1,4 +1,4 @@
-import { previewSlugSchema } from "@forge/shared";
+import { APP_SESSION_TTL_S, previewSlugSchema } from "@forge/shared";
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 
@@ -18,7 +18,9 @@ const NAME = "forge_preview";
  * browser makes an exception for localhost.
  */
 const HOST_NAME = `__Host-${NAME}`;
-const OURS = new Set([NAME, HOST_NAME]);
+/** Holds the session of somebody who signed in to a generated app. The app never sees it. */
+const APP_NAME = "forge_app";
+const OURS = new Set([NAME, HOST_NAME, APP_NAME, `__Host-${APP_NAME}`]);
 
 const claimsSchema = z.object({ slug: previewSlugSchema, exp: z.int() });
 
@@ -34,6 +36,19 @@ export interface Cookies {
   strip: (header: string | undefined) => string | undefined;
   /** The Set-Cookie headers of an app: none with our names, and none for other hosts. */
   confine: (headers: string[]) => string[];
+}
+
+/** The session of a person in an app. `isFramed` is for previews, which are in our page. */
+export function createAppCookie({ baseUrl, isFramed }: { baseUrl: string; isFramed: boolean }) {
+  const name = new URL(baseUrl).protocol === "https:" ? `__Host-${APP_NAME}` : APP_NAME;
+  const scope = isFramed ? "SameSite=None; Partitioned" : "SameSite=Lax";
+  return {
+    read: (header: string | undefined): string | undefined =>
+      pairsOf(header ?? "").find((pair) => nameOf(pair) === name)?.slice(name.length + 1),
+    /** An empty token removes the cookie. */
+    write: (token: string): string =>
+      `${name}=${token}; Path=/; Max-Age=${String(token === "" ? 0 : APP_SESSION_TTL_S)}; HttpOnly; Secure; ${scope}`,
+  };
 }
 
 export function createCookies({ secret, baseUrl }: { secret: string; baseUrl: string }): Cookies {

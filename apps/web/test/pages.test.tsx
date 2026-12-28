@@ -3,7 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { expect, it } from "vitest";
 import { nameFromPrompt } from "../src/features/projects/prompt.ts";
-import { button, renderApp } from "./render.tsx";
+import { activityLine, button, renderApp } from "./render.tsx";
 import { eventStream, FakeServer, failure } from "./server.ts";
 
 const PROMPT = "Build a site for my bakery";
@@ -135,6 +135,7 @@ it("opens a file of the running turn from the chat", async () => {
   const { user } = renderApp(server, `/projects/${project.id}`);
   await user.type(await screen.findByRole("textbox", { name: "Message" }), "Go{Enter}");
   act(() => { stream.push({ event: "file", data: { action: "write", path: "src/Cart.tsx", content: "cart" } }); });
+  await user.click(await activityLine());
   await user.click(await screen.findByRole("button", { name: "Open src/Cart.tsx" }));
   expect(await screen.findByRole("textbox", { name: "Code of src/Cart.tsx" })).toHaveProperty("value", "cart");
 });
@@ -149,7 +150,8 @@ it("formats replies, but never as HTML", async () => {
   const chat = screen.getByRole("region", { name: "Chat" });
   expect(chat.querySelector("img")).toBeNull();
   expect(within(chat).getAllByRole("listitem")).toHaveLength(2);
-  expect(within(chat).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://example.com"]);
+  const links = [...chat.querySelectorAll(".chat-prose a")];
+  expect(links.map((link) => link.getAttribute("href"))).toEqual(["https://example.com"]);
   expect(screen.getByText("const a = 1;").tagName).toBe("CODE");
 });
 

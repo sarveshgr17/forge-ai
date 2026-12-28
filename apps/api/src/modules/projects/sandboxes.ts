@@ -29,7 +29,7 @@ export interface SandboxSettings {
 
 /** The sandbox sessions of all projects. Only the runner touches the sandboxes themselves. */
 export interface Sandboxes {
-  /** Replaces the project's sandbox by a new one with the current head. */
+  /** Runs the current head, in the project's sandbox if it has a good one, or else in a new one. */
   deploy: (request: { projectId: string; userId: string }) => Promise<SandboxSession>;
   /** Ends the project's preview, if it has one. */
   stop: (projectId: string) => Promise<void>;
@@ -153,10 +153,29 @@ export function createSandboxes(
     },
 
     async deploy({ projectId, userId }) {
-      const { session, replaced } = await prisma.$transaction(async (tx) => {
+      const { session, replaced, reuse } = await prisma.$transaction(async (tx) => {
         await lockUser(tx, userId); // before the project, see there
         const { headSnapshotId } = await lockProject(tx, projectId);
         if (headSnapshotId === null) throw new Error(`Project ${projectId} has no head snapshot`);
+
+        // Not somebody else's, which counts against them, nor one that ends soon.
+        const [reused] = await tx.sandboxSession.updateManyAndReturn({
+          where: {
+            projectId,
+            userId,
+            endedAt: null,
+            status: "READY",
+            expiresAt: { gt: new Date() },
+            createdAt: { gt: new Date(Date.now() - maxLifetimeMs + idleTtlMs) },
+          },
+          data: {
+            status: "QUEUED",
+            jobId: randomUUID(),
+            lastActiveAt: new Date(),
+            expiresAt: new Date(Date.now() + idleTtlMs),
+          },
+        });
+        if (reused) return { session: reused, replaced: [], reuse: true };
 
         const replaced = await tx.sandboxSession.updateManyAndReturn({
           where: { projectId, endedAt: null },
@@ -172,6 +191,15 @@ export function createSandboxes(
           const message = `You can have ${String(maxPerUser)} previews at a time. Stop one first: ${names}.`;
           throw new DomainError("SANDBOX_LIMIT_REACHED", message);
         }
+        // Always the same address, so that what an app keeps in the browser is still there (D103).
+        const project = await tx.project.findUniqueOrThrow({
+          where: { id: projectId },
+          select: { previewSlug: true },
+        });
+        const slug = project.previewSlug ?? createSlug();
+        if (project.previewSlug === null) {
+          await tx.project.update({ where: { id: projectId }, data: { previewSlug: slug } });
+        }
         const createdAt = new Date();
         const session = await tx.sandboxSession.create({
           data: {
@@ -179,13 +207,13 @@ export function createSandboxes(
             userId,
             snapshotId: headSnapshotId,
             provider,
-            slug: createSlug(),
+            slug,
             jobId: randomUUID(),
             createdAt,
             expiresAt: idleExpiry(createdAt),
           },
         });
-        return { session, replaced };
+        return { session, replaced, reuse: false };
       }, QUEUEING);
       await Promise.all(replaced.map(remove));
 
@@ -193,7 +221,7 @@ export function createSandboxes(
       try {
         // First, so that a deploy never runs without something that will end it.
         await jobs.reapAt(expiresAt, { sessionId, slug });
-        await jobs.deploy(jobId, { sessionId, slug, endsBy: endOf(createdAt).toISOString() });
+        await jobs.deploy(jobId, { sessionId, slug, endsBy: endOf(createdAt).toISOString(), reuse });
       } catch (cause) {
         await prisma.sandboxSession.updateMany({
           where: { id: sessionId, endedAt: null },
@@ -206,6 +234,7 @@ export function createSandboxes(
 
     async report(sessionId, input) {
       const where: Prisma.SandboxSessionWhereInput = { id: sessionId, endedAt: null };
+      let wasReady = false; // a restart, which says nothing about how long a deploy takes
       let data: Prisma.SandboxSessionUpdateManyMutationInput;
       if (input.status === "FAILED") {
         data = { status: "FAILED", errorCode: input.errorCode, endedAt: new Date() };
@@ -222,6 +251,7 @@ export function createSandboxes(
         if (input.providerRef !== undefined) data.providerRef = input.providerRef;
         if (input.status === "READY") {
           const session = await prisma.sandboxSession.findUnique({ where: { id: sessionId } });
+          wasReady = (session?.readyAt ?? null) !== null;
           const now = new Date();
           data.readyAt = now;
           data.lastActiveAt = now;
@@ -233,7 +263,7 @@ export function createSandboxes(
         const session = await prisma.sandboxSession.findUnique({ where: { id: sessionId } });
         return { accepted: false, status: session?.status ?? "STOPPED" };
       }
-      if (input.status === "READY" || input.status === "FAILED") {
+      if ((input.status === "READY" || input.status === "FAILED") && !(wasReady || (input.status === "FAILED" && updated.readyAt !== null))) {
         const outcome = input.status === "FAILED" ? input.errorCode : "ready";
         metrics.deploy(outcome, (Date.now() - updated.createdAt.getTime()) / 1000);
       }

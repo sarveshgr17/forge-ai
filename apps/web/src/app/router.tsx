@@ -3,6 +3,7 @@ import { Navigate, Outlet, type RouteObject, useLocation } from "react-router";
 import { Button, buttonLook } from "../components/ui/Button.tsx";
 import { LoadError, Loading } from "../components/ui/Notice.tsx";
 import { AuthPage } from "../features/auth/AuthPage.tsx";
+import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "../features/auth/EmailPages.tsx";
 import { BillingPage } from "../features/billing/BillingPage.tsx";
 import { LandingPage } from "../features/marketing/LandingPage.tsx";
 import { MarketingShell } from "../features/marketing/MarketingShell.tsx";
@@ -87,6 +88,10 @@ export const routes: RouteObject[] = [
           { path: "/signup", element: <AuthPage key="signup" mode="signup" /> },
         ],
       },
+      // Not only for those who are signed out: links from emails open anywhere.
+      { path: "/forgot-password", element: <ForgotPasswordPage /> },
+      { path: "/reset-password", element: <ResetPasswordPage /> },
+      { path: "/verify-email", element: <VerifyEmailPage /> },
       {
         element: <SignedIn />,
         children: [

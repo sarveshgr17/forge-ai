@@ -2,7 +2,9 @@ import type { Project } from "@forge/shared";
 import {
   ChevronDown,
   Code2,
+  Database,
   FolderKanban,
+  Globe,
   History,
   House,
   LoaderCircle,
@@ -23,8 +25,9 @@ import { RoleBadge } from "../projects/RoleBadge.tsx";
 const VIEWS: { value: View; label: string; Icon: LucideIcon }[] = [
   { value: "code", label: "Code", Icon: Code2 },
   { value: "preview", label: "Preview", Icon: Monitor },
+  { value: "data", label: "Data", Icon: Database },
 ];
-export type View = "code" | "preview";
+export type View = "code" | "preview" | "data";
 
 /** Within the <Tabs.Root> of the workspace. */
 export function TopBar({
@@ -34,6 +37,7 @@ export function TopBar({
   onRun,
   onHistory,
   onMembers,
+  onPublish,
   onGone,
 }: {
   project: Project;
@@ -43,6 +47,7 @@ export function TopBar({
   onRun: (() => void) | undefined;
   onHistory: () => void;
   onMembers: () => void;
+  onPublish: () => void;
   onGone: () => void;
 }) {
   const navigate = useNavigate();
@@ -72,8 +77,8 @@ export function TopBar({
           </span>
         )}
       </div>
-      <Tabs.List aria-label="View" className="flex rounded-full bg-fg/[0.06] p-0.5">
-        {VIEWS.map(({ value, label, Icon }) => (
+      <Tabs.List aria-label="View" className="flex rounded-full bg-fg/[0.06] p-0.5 max-md:hidden">
+        {VIEWS.filter(({ value }) => value !== "data" || project.role === "OWNER").map(({ value, label, Icon }) => (
           <Tabs.Trigger
             key={value}
             value={value}
@@ -90,6 +95,9 @@ export function TopBar({
         </Button>
         <Button size="sm" aria-label="Members" className="max-lg:px-2" onClick={onMembers}>
           <Users className="size-3.5" /><span className="max-lg:hidden">Members</span>
+        </Button>
+        <Button size="sm" aria-label="Publish" className="max-lg:px-2" onClick={onPublish}>
+          <Globe className="size-3.5" /><span className="max-lg:hidden">Publish</span>
         </Button>
         {onRun && (
           <Button look="primary" size="sm" disabled={isDeploying} onClick={onRun} className="max-md:hidden">

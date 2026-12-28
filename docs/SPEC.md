@@ -5,7 +5,7 @@ Forge.ai is a multi-tenant AI full-stack web application builder where users des
 
 ## 2. Core Architecture
 - **Control Plane (`apps/api`):** Single Fastify 5 modular monolith (Node 24, TypeScript, Prisma 7, PostgreSQL 17, Redis 7, BullMQ).
-  - Modules: `auth`, `projects`, `files`, `snapshots`, `ai`, `billing`.
+  - Modules: `auth`, `projects`, `files`, `snapshots`, `ai`, `billing`, `app-data`.
   - Object Storage: S3-compatible via `@aws-sdk/client-s3` (RustFS locally, Cloudflare R2 / S3 in prod).
 - **Execution Plane (`apps/runner` + `apps/preview-proxy`):**
   - `SandboxProvider` interface with 2 adapters:
@@ -19,12 +19,14 @@ Forge.ai is a multi-tenant AI full-stack web application builder where users des
 ### 3.1 Authentication & Authorization
 - `POST /api/auth/signup`: Unique lowercased `email`, `name` (1–50), `password` (10–72, Argon2id or bcrypt cost 12).
 - `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout`.
+- `POST /api/auth/verify-email`, `/verify-email/resend`, `/forgot-password`, `/reset-password`: single-use links by email. Chat and publishing need a confirmed address (D104).
+- `PATCH|DELETE /api/auth/account`, `POST /api/auth/account/{email,password,sign-out-others}`, `GET|PATCH /api/auth/account/preferences`.
 - Short-lived EdDSA (Ed25519) access JWT (15m, `iss`/`aud` validated) + rotating SHA-256 hashed refresh token stored in Postgres and sent as `HttpOnly; Secure; SameSite=Lax` cookie.
 - Redis-backed `@fastify/rate-limit` on auth (10 req/min/IP; refresh 120, D22) and AI chat (10 req/min/user).
 - Project roles: `OWNER`, `EDITOR`, `VIEWER`.
   - `VIEWER`: read project, files, chat history, view active preview. Cannot chat, edit files, or trigger deploys.
   - `EDITOR`: `VIEWER` + AI chat, manual file editing, snapshot restore, trigger deploys.
-  - `OWNER`: `EDITOR` + rename, delete, invite/remove/change member roles (last-owner protected).
+  - `OWNER`: `EDITOR` + publish, see the app's data, rename, delete, invite/remove/change member roles (last-owner protected).
 
 ### 3.2 Atomic Versioned Snapshots & Editable Code
 - Every project starts from a seeded React + Vite + Tailwind starter template stored as Snapshot `v1`.
@@ -36,9 +38,9 @@ Forge.ai is a multi-tenant AI full-stack web application builder where users des
 - `POST /api/projects/:id/chat/stream`: Requires EDIT permission. Validates message length (1–8,000 chars).
 - **Token Accounting:** Atomically reserves estimated daily token budget before calling Gemini; settles actual prompt + completion + thinking tokens on stream finish *or* client abort. Returns `429` when daily limit is reached.
 - **Multi-Turn Context:** Loads the last N turns (token-budgeted) + current file tree and sends them to Gemini via `streamText({ model, instructions, messages, tools, stopWhen: isStepCount(10) })`.
-- **Think (D94):** With `think: true` a turn thinks harder, may take 20 steps, and has the app built in a sandbox before it commits, with up to two tries to fix it (`event: check`). FREE: 3 a day. At most 300,000 tokens each. Every turn reports its cost (`event: usage`).
+- **Think (D94):** With `think: true` a turn thinks harder, may take 20 steps, and has the app built in a sandbox before it commits, with up to two tries to fix it (`event: check`). FREE: 3 a day. Only the daily token limit caps their tokens (D111). Every turn reports its cost (`event: usage`).
 - **Silent Model (D98):** A step that sends nothing for 60 seconds starts over, up to twice, without losing the finished steps (`event: retry`).
-- **Native Tools:** `read_files` (max 20 paths), `write_file`, `delete_file`, `list_files`.
+- **Native Tools:** `read_files` (max 20 paths), `write_file`, `edit_file` (D102), `delete_file`, `list_files`, `enable_backend` (D108).
 - **Atomic Persistence:** Tool writes stage into an in-memory turn changeset and stream typed SSE frames (`event: tool`, `event: file`, `event: message`, `event: reasoning`, `event: error`) immediately. On turn completion, all staged changes + user/assistant messages commit in **one Postgres transaction** as a new `ProjectSnapshot` and emit `event: snapshot`.
 
 ### 3.4 Async Preview Deploys & Automatic Reaping
@@ -49,7 +51,12 @@ Forge.ai is a multi-tenant AI full-stack web application builder where users des
 - **Auto-Reaping:** Every deploy schedules a delayed BullMQ `reap-sandbox` job (default 30 min idle TTL) and enforces a per-user active sandbox cap (default 2) + namespace `ResourceQuota`. Expired sandboxes are terminated and their Redis routes deleted.
 - **Private Previews:** Preview URLs use random 24-char slugs (`https://<slug>.preview.<domain>`), gated by an `HttpOnly` signed preview cookie minted by `apps/api` after verifying project VIEW permission. Rendered in `<iframe sandbox="allow-scripts allow-forms allow-same-origin">`.
 
-### 3.5 Observability, Testing & DevOps
+### 3.5 Published Apps and Their Data
+- `POST /api/projects/:id/publish` (OWNER, confirmed address): builds the head and puts it at `https://<name>.<SITES_URL>`, for anybody (D107). `GET` tells the state, `GET .../stream` follows it over SSE, `DELETE` takes the app offline.
+- Apps with a `forge.data.json` have a database and accounts at `/__forge/api` on their own origin, separate for preview and published app (D108).
+- `GET /api/projects/:id/data` and the routes below it (OWNER): the Data tab.
+
+### 3.6 Observability, Testing & DevOps
 - Separate `/health` (liveness) and `/ready` (Postgres, Redis, S3 checks) endpoints; graceful `SIGTERM` shutdown.
 - OpenTelemetry traces + Prometheus `/metrics` (TTFT, active sandboxes, deploy duration, HTTP p95/p99, token usage) + Grafana dashboard in `docker-compose.yml`.
 - Multi-stage non-root Dockerfiles for `api`, `runner`, `preview-proxy`, and `web` (Nginx).

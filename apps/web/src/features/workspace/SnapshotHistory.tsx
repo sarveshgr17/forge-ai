@@ -1,6 +1,7 @@
 import { type Snapshot, snapshotSchema, type SnapshotSource } from "@forge/shared";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { type LucideIcon, PencilLine, RotateCcw, Sparkles, Sprout } from "lucide-react";
+import { useState } from "react";
 import { useApi } from "../../app/services.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { Dialog } from "../../components/ui/Dialog.tsx";
@@ -9,6 +10,7 @@ import { hasCode, messageOf } from "../../lib/http.ts";
 import { keys } from "../../lib/query-keys.ts";
 import { useMembers } from "../members/MembersDialog.tsx";
 import { useRefreshHead } from "./queries.ts";
+import { VersionChanges } from "./VersionChanges.tsx";
 
 const PAGE = 50;
 const SOURCES: Record<SnapshotSource, string> = {
@@ -47,6 +49,7 @@ export function SnapshotHistory({
   onClose: () => void;
 }) {
   const api = useApi();
+  const [compared, setCompared] = useState<Snapshot>();
   const members = useMembers(projectId);
   const refreshHead = useRefreshHead(projectId);
   const url = `/api/projects/${projectId}/snapshots`;
@@ -97,6 +100,14 @@ export function SnapshotHistory({
               <p className="font-medium text-fg-heading">{`Version ${String(snapshot.version)}`}</p>
               <p className="mt-0.5 text-xs text-fg-3">{describe(snapshot)}</p>
             </div>
+            <Button
+              look="quiet"
+              size="sm"
+              aria-label={`Changes in version ${String(snapshot.version)}`}
+              onClick={() => { setCompared(snapshot); }}
+            >
+              Changes
+            </Button>
             {snapshot.id === headId ? (
               <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent-fg">Current</span>
             ) : (
@@ -123,6 +134,9 @@ export function SnapshotHistory({
         >
           Load earlier versions
         </Button>
+      )}
+      {compared && (
+        <VersionChanges projectId={projectId} snapshot={compared} headId={headId} onClose={() => { setCompared(undefined); }} />
       )}
     </Dialog>
   );

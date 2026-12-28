@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Outlet } from "react-router";
 import { Logo } from "../brand/Logo.tsx";
 import { Button } from "../components/ui/Button.tsx";
+import { VerifyNotice } from "../features/auth/VerifyNotice.tsx";
 import { usePrefs } from "./prefs.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
@@ -52,7 +53,9 @@ export function AppShell() {
           </div>
           <ThemeToggle />
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl md:border md:border-line md:shadow-surface">
+        {/* `relative`, or what is hidden within would make the page itself scroll. */}
+        <main className="relative min-h-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl md:border md:border-line md:shadow-surface">
+          <VerifyNotice className="m-3 mb-0" />
           <Outlet />
         </main>
       </div>

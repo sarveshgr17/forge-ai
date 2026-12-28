@@ -1,7 +1,7 @@
 import { type ChatEvent, type ChatMessage, MAX_TURN_STEPS } from "@forge/shared";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { openProject, renderApp } from "./render.tsx";
+import { activityLine, openProject, renderApp, section } from "./render.tsx";
 import { eventStream, FakeServer, failure } from "./server.ts";
 
 const toggle = () => screen.getByRole("button", { name: /^Think/ });
@@ -32,7 +32,8 @@ async function start(think: { used: number; limit: number | null } = { used: 1, 
 
 const check = (status: "started" | "passed" | "failed" | "skipped", step: number): ChatEvent =>
   ({ event: "check", data: { status, step } });
-const checkRows = () => [...document.querySelectorAll("[data-check]")].map((row) => row.textContent);
+const checkRows = () => section("Outcome").filter((row) => /app/.test(row));
+const openActivity = async (user: { click: (element: Element) => Promise<void> }) => { await user.click(await activityLine()); };
 
 it("is off at first, and stays on once it was switched on", async () => {
   const { server, user, end, send, finished } = await start();
@@ -74,16 +75,18 @@ it("shows no count when there is no limit", async () => {
 });
 
 it("shows each build check and what the turn cost, live and once it is saved", async () => {
-  const { project, push, end, send } = await start();
+  const { project, user, push, end, send } = await start();
   await send();
   const write = (id: string, step: number): ChatEvent =>
     ({ event: "tool", data: { toolCallId: id, name: "write_file", status: "completed", step, paths: ["src/Cart.tsx"] } });
   push(write("1", 1));
   push(check("started", 2));
+  await openActivity(user);
   await waitFor(() => { expect(checkRows()).toEqual(["Building the app to check it…"]); });
   expect(screen.queryByText("Working…")).toBeNull();
   push(check("failed", 2));
-  await waitFor(() => { expect(checkRows()).toEqual(["The app did not build. Fixing it…"]); });
+  await waitFor(() => { expect(checkRows()).toEqual(["The app did not build"]); });
+  expect((await activityLine()).textContent).toBe("Activity: The app did not build. Fixing it…");
   push(write("2", 3));
   push(check("started", 4));
   push(check("passed", 4));
@@ -92,7 +95,7 @@ it("shows each build check and what the turn cost, live and once it is saved", a
   const { id: snapshotId, version } = project.commit("AI", { "src/App.tsx": "a" });
   push({ event: "usage", data: { tokens: 84_210 } });
   push({ event: "snapshot", data: { snapshotId, version } });
-  await screen.findByText("84,210 tokens");
+  await screen.findByText("8% of daily limit");
   project.addTurn("Add a cart", "Saved form.", {
     snapshotId, snapshotVersion: version, isThink: true, tokens: 84_210,
     checks: [{ status: "failed", step: 2 }, { status: "passed", step: 4 }],
@@ -100,8 +103,9 @@ it("shows each build check and what the turn cost, live and once it is saved", a
   });
   end();
   await screen.findByText("Saved form.");
+  await openActivity(user);
   expect(checkRows()).toEqual(["The app did not build", "The app builds"]);
-  expect(screen.getAllByText("84,210 tokens")).toHaveLength(1);
+  expect(screen.getAllByText("8% of daily limit")).toHaveLength(1);
   expect(screen.queryByText(/still does not build/)).toBeNull();
 });
 
@@ -112,13 +116,14 @@ it("shows the cost of a normal message without files too", async () => {
   push({ event: "usage", data: { tokens: 1234 } });
   end();
   await finished();
-  expect(screen.getByText("1,234 tokens")).toBeDefined();
+  expect(screen.getByText("<1% of daily limit")).toBeDefined();
 });
 
 it("a check that was under way when the turn was stopped does not seem to go on", async () => {
   const { user, push, send, finished } = await start();
   await send();
   push(check("started", 2));
+  await openActivity(user);
   await waitFor(() => { expect(checkRows()).toHaveLength(1); });
   await user.click(screen.getByRole("button", { name: "Stop" }));
   await finished();
@@ -130,8 +135,9 @@ const saved = async (extra: Partial<ChatMessage>) => {
   const project = server.addProject();
   const { id: snapshotId } = project.commit("AI", { "src/App.tsx": "a" });
   project.addTurn("One", "First.", { snapshotId, snapshotVersion: 2, isThink: true, ...extra });
-  await openProject(server, project);
+  const { user } = await openProject(server, project);
   await screen.findByText("First.");
+  await openActivity(user);
 };
 
 it("warns if the app still does not build", async () => {
@@ -150,7 +156,7 @@ it("warns if a turn reached its limit, but not after ten steps, which are fewer 
     wasCutShort: true,
     toolCalls: [{ name: "write_file", paths: ["a.ts"], status: "completed", step: MAX_TURN_STEPS }],
   });
-  expect(screen.getByText(/reached its limit for one message/)).toBeDefined();
+  expect(screen.getByText(/had to stop early/)).toBeDefined();
   expect(screen.queryByText(/ran out of steps/)).toBeNull();
 });
 

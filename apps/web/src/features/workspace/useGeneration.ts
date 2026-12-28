@@ -45,6 +45,7 @@ export interface LiveTurn {
   /** What it cost, once it is over. */
   tokens?: number | undefined;
   wasCutShort?: boolean | undefined;
+  isOutOfTokens?: boolean | undefined;
   /** The last message before this turn. Later ones can be its saved form. */
   afterSeq: number;
 }
@@ -114,7 +115,10 @@ function applyEvent(current: State, { event, data }: ChatEvent): State {
         staged: state.before.step === step ? state.before.staged : state.staged,
         turn: { ...turn, reply: turn.reply.slice(0, data.replyLength), steps: turn.steps.filter((one) => one.step < step) },
       };
-    case "usage": return { ...state, turn: { ...turn, tokens: data.tokens, wasCutShort: data.wasCutShort } };
+    case "usage": {
+      const { tokens, wasCutShort, isOutOfTokens } = data;
+      return { ...state, turn: { ...turn, tokens, wasCutShort, isOutOfTokens } };
+    }
     case "file": {
       const content = data.action === "write" ? data.content : null;
       return { ...state, turn, staged: { ...state.staged, [data.path]: content } };

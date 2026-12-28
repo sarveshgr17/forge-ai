@@ -27,6 +27,12 @@ afterAll(async () => {
   await db.end();
 });
 
+/** The tokens of all turns in a project. The web app shows only a share of the limit. */
+async function chargedTo(projectId: string): Promise<number> {
+  const { rows } = await db.query<{ sum: number }>(`SELECT SUM("chargedTokens")::int AS "sum" FROM "UsageLog" WHERE "projectId" = $1`, [projectId]);
+  return rows[0]?.sum ?? 0;
+}
+
 /** Signs up, and creates a project. */
 async function openBakery(page: Page): Promise<void> {
   await page.goto("/signup");
@@ -63,12 +69,16 @@ it("from signing up to a preview that ends by itself, with the AI writing the ap
   expect(second).not.toBe(first);
   await vi.waitFor(async () => {
     expect(await page.getByText("I have updated the app.", { exact: true }).count()).toBe(2);
-    expect(await page.getByText("Updated src/App.tsx", { exact: true }).count()).toBe(2);
-    expect(await page.getByText("Committed snapshot v2", { exact: true }).count()).toBe(1);
-    expect(await page.getByText("Committed snapshot v3", { exact: true }).count()).toBe(1);
+    expect(await page.getByText("Updated 1 file · Snapshot v2", { exact: true }).count()).toBe(1);
+    expect(await page.getByText("Updated 1 file · Snapshot v3", { exact: true }).count()).toBe(1);
     // Of the latest turn only, because it is not saved.
     expect(await page.getByText("Thought", { exact: true }).count()).toBe(1);
   }, WAIT);
+
+  // Only the chat scrolls, however long it is, and never the page around it.
+  await page.setViewportSize({ width: 1400, height: 400 });
+  expect(await page.evaluate("document.documentElement.scrollHeight - document.documentElement.clientHeight")).toBe(0);
+  await page.setViewportSize({ width: 1400, height: 900 });
 
   const mine = `mine-${randomUUID()}`;
   await typeCode(page, `export default function App() { return <p>${mine}</p>; }`);
@@ -93,7 +103,8 @@ it("from signing up to a preview that ends by itself, with the AI writing the ap
 
   // Two turns of two steps, of 960 tokens each in scripts/fake-gemini.ts.
   await page.goto("/billing");
-  await page.getByText("3,840 of 1,000,000", { exact: true }).waitFor();
+  await page.getByText("<1% of the daily limit", { exact: true }).waitFor();
+  expect(await chargedTo(projectId)).toBe(3840);
 
   // As if 30 minutes had passed. Nobody has the preview open now, so nothing extends them.
   await vi.waitFor(async () => {
@@ -119,17 +130,23 @@ it("a message that thinks really builds the app, and repairs it before it is sav
   const before = await sandboxes();
   const page = await (await openContext(browser)).newPage();
   await openBakery(page);
+  const projectId = /projects\/([^/?]+)/.exec(page.url())?.[1] ?? "";
   await page.getByRole("button", { name: "Think · 3 left today" }).click();
   await page.getByRole("textbox", { name: "Message" }).fill("Build a bakery [broken]");
   await page.getByRole("button", { name: "Send" }).click();
   await page.getByText("Building the app to check it…").waitFor();
 
   // Two npm installs and builds, in sandboxes.
-  await page.getByText("Committed snapshot v2", { exact: true }).waitFor({ timeout: 150_000 });
-  await page.getByText("The app did not build", { exact: true }).waitFor();
-  await page.getByText("The app builds", { exact: true }).waitFor();
+  const activity = page.getByRole("button", { name: "Activity: Updated 1 file · Snapshot v2" });
+  await activity.waitFor({ timeout: 150_000 });
+  await vi.waitFor(async () => {
+    // It closes again when the saved turn takes the place of the running one.
+    if ((await activity.getAttribute("aria-expanded")) === "false") await activity.click();
+    expect(await page.getByText("The app did not build", { exact: true }).count()).toBe(1);
+    expect(await page.getByText("The app builds", { exact: true }).count()).toBe(1);
+  }, WAIT);
   // Two steps, and two more for the fix, of 960 tokens each.
-  await page.getByText("3,840 tokens", { exact: true }).waitFor();
+  await page.getByText("<1% of daily limit", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Think · 2 left today" }).waitFor();
   const code = await lines(page).innerText();
   expect(code).toMatch(/<p>\d{4}-/);
@@ -137,9 +154,11 @@ it("a message that thinks really builds the app, and repairs it before it is sav
 
   // The same from the server.
   await page.reload();
+  await activity.click();
   await page.getByText("The app builds", { exact: true }).waitFor();
   await page.goto("/billing");
-  await page.getByText("3,840 of 1,000,000", { exact: true }).waitFor();
+  await page.getByText("<1% of the daily limit", { exact: true }).waitFor();
+  expect(await chargedTo(projectId)).toBe(3840);
   await page.getByText("1 of 3", { exact: true }).waitFor();
   await vi.waitFor(async () => { expect(await sandboxes()).toEqual(before); }, WAIT);
 });

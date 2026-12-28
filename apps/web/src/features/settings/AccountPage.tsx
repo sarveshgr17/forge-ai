@@ -6,8 +6,8 @@ import { type Theme, useTheme } from "../../app/theme.tsx";
 import { THEMES } from "../../app/ThemeToggle.tsx";
 import { Avatar } from "../../components/ui/Avatar.tsx";
 import { Button } from "../../components/ui/Button.tsx";
-import { Field } from "../../components/ui/Field.tsx";
 import { cn } from "../../lib/cn.ts";
+import { DeleteAccount, EmailForm, NameForm, PasswordForm, SignOutOthers } from "./AccountForms.tsx";
 import { Card } from "./SettingsLayout.tsx";
 
 const LIGHT = (
@@ -42,7 +42,7 @@ function ThemeChoice() {
         <label
           key={value}
           className={cn(
-            "cursor-pointer rounded-xl border border-line p-1.5 transition-[border-color,box-shadow] hover:border-line-strong has-focus-visible:ring-2 has-focus-visible:ring-accent/60",
+            "relative cursor-pointer rounded-xl border border-line p-1.5 transition-[border-color,box-shadow] hover:border-line-strong has-focus-visible:ring-2 has-focus-visible:ring-accent/60",
             theme === value && "border-accent ring-2 ring-accent/25 hover:border-accent",
           )}
         >
@@ -79,19 +79,19 @@ export function AccountPage() {
             <p className="truncate text-fg-3">{user.email}</p>
           </div>
         </div>
-        <div className="mt-5 grid gap-4 sm:grid-cols-2">
-          <Field label="Name" value={user.name} disabled readOnly />
-          <Field label="Email" value={user.email} disabled readOnly />
-        </div>
-        <p className="mt-3 text-xs text-fg-3">These come from your sign-up, and cannot be changed here yet.</p>
+        <div className="mt-5"><NameForm /></div>
       </Card>
-      <Card title="Appearance" description="Applies until you close or reload the app. System follows your device."><ThemeChoice /></Card>
+      <Card title="Email address" description="We send a link to the new address. It changes once you open that."><EmailForm /></Card>
+      <Card title="Password" description="Your other devices are signed out."><PasswordForm /></Card>
+      <Card title="Appearance" description="System follows your device."><ThemeChoice /></Card>
       <Card title="Session">
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => { setHasShortcuts(true); }}><Keyboard className="size-4" />Keyboard shortcuts</Button>
           <Button onClick={signOut}><LogOut className="size-4" />Sign out</Button>
+          <SignOutOthers />
         </div>
       </Card>
+      <Card title="Delete account" description="Deletes your account and every project that only you own."><DeleteAccount /></Card>
       {hasShortcuts && <ShortcutsDialog onClose={() => { setHasShortcuts(false); }} />}
     </>
   );

@@ -285,17 +285,20 @@ describe("chat", () => {
     expect(seen[1]).toBeNull();
   });
 
-  it("stops between steps when the quota runs out, and discards the unfinished turn", async () => {
+  it("stops between steps when the quota runs out, keeps the work, and says so", async () => {
     const model = scriptedModel(callTools([write("a.ts", "x")], { input: 60_000, output: 10 }), reply());
     const workspace = await startWorkspace(model);
     await leave(workspace, 50_000);
     const events = await chat(workspace.ada, workspace.project.id);
     expect(model.doStreamCalls).toHaveLength(1);
-    expect(events.at(-1)).toMatchObject({ event: "error", data: { code: "QUOTA_EXCEEDED" } });
+    expect(events.at(-2)).toEqual({ event: "usage", data: { tokens: 60_010, wasCutShort: true, isOutOfTokens: true } });
+    expect(events.at(-1)).toMatchObject({ event: "snapshot", data: { version: 2 } });
     const { messages, snapshots, usage } = await recordOf(workspace);
-    expect(snapshots).toHaveLength(1);
-    expect(messages.map(({ status }) => status)).toEqual(["FAILED", "FAILED"]);
-    expect(usage).toMatchObject([{ outcome: "FAILED", chargedTokens: 60_010, isEstimated: false }]);
+    expect(snapshots).toHaveLength(2);
+    expect(messages.map(({ status }) => status)).toEqual(["COMPLETED", "COMPLETED"]);
+    expect(usage).toMatchObject([{ outcome: "COMPLETED", chargedTokens: 60_010, isEstimated: false }]);
+    const listed = await workspace.ada.send("GET", `/api/projects/${workspace.project.id}/messages`);
+    expect(listed.json<unknown[]>()[0]).toMatchObject({ wasCutShort: true, isOutOfTokens: true });
   });
 
   it("extends the reservation before a step that needs more", async () => {

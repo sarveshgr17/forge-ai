@@ -8,13 +8,16 @@ import type {
   Project,
   ProjectMember,
   ProjectRole,
+  PublishEvent,
+  PublishState,
+  SavedPreferences,
   Snapshot,
   SnapshotSource,
 } from "@forge/shared";
 import { ERROR_STATUS } from "@forge/shared";
 
 const NOW = "2026-12-25T12:00:00.000Z";
-export const ADA = { id: randomUUID(), email: "ada@example.com", name: "Ada", createdAt: NOW };
+export const ADA = { id: randomUUID(), email: "ada@example.com", name: "Ada", createdAt: NOW, isEmailVerified: true };
 export const BOB = { userId: randomUUID(), email: "bob@example.com", name: "Bob" };
 
 export const SLUG = "abcdefghijklmnopqrstuvwx";
@@ -24,7 +27,7 @@ export const failure = (code: ErrorCode, message: string = code) =>
 
 /** A response that a test writes to while the app reads it. */
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- checks what tests push
-export function eventStream<Event extends ChatEvent | DeployEvent>() {
+export function eventStream<Event extends ChatEvent | DeployEvent | PublishEvent>() {
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
   const encoder = new TextEncoder();
@@ -117,6 +120,9 @@ export class FakeServer {
     usage: { usedTokens: 250_000, limitTokens: 1_000_000 },
   };
   isSignedIn = true;
+  user = ADA;
+  preferences: SavedPreferences = {};
+  publish: PublishState = { live: null, latest: null };
   hasPreview = false;
   readonly calls: Call[] = [];
   /** Answers by "METHOD path", where the path may leave out `/api/projects/<id>`. */
@@ -150,13 +156,32 @@ export class FakeServer {
   };
 
   private answer({ method, path, body }: Call, local: string, query: URLSearchParams): Response {
-    const session = () => Response.json({ user: ADA, accessToken: "token" });
+    const session = () => Response.json({ user: this.user, accessToken: "token" });
     const none = () => new Response(null, { status: 204 });
     switch (`${method} ${path}`) {
       case "POST /api/auth/refresh": return this.isSignedIn ? session() : failure("UNAUTHENTICATED");
       case "POST /api/auth/login":
       case "POST /api/auth/signup": return session();
       case "POST /api/auth/logout": return none();
+      case "GET /api/auth/account/preferences": return Response.json(this.preferences);
+      case "PATCH /api/auth/account/preferences":
+        this.preferences = { ...this.preferences, ...(body as SavedPreferences) };
+        return Response.json(this.preferences);
+      case "PATCH /api/auth/account":
+        this.user = { ...this.user, ...(body as { name: string }) };
+        return Response.json(this.user);
+      case "DELETE /api/auth/account":
+        this.isSignedIn = false;
+        return none();
+      case "POST /api/auth/verify-email":
+        this.user = { ...this.user, isEmailVerified: true };
+        return none();
+      case "POST /api/auth/verify-email/resend":
+      case "POST /api/auth/reset-password":
+      case "POST /api/auth/account/password":
+      case "POST /api/auth/account/sign-out-others": return none();
+      case "POST /api/auth/forgot-password":
+      case "POST /api/auth/account/email": return new Response(null, { status: 202 });
       case "GET /api/billing": return Response.json(this.billing);
       case "GET /api/projects": return Response.json(this.projects);
       case "POST /api/projects":
@@ -166,7 +191,8 @@ export class FakeServer {
     if (!project) return failure("NOT_FOUND", "Project not found");
     const input = (body ?? {}) as Record<string, string>;
     const isStale = input.baseSnapshotId !== project.head.id;
-    const [, , restored, action] = local.split("/");
+    const [, list, restored, action] = local.split("/");
+    if (list === "snapshots" && restored !== undefined && action === undefined) return project.detail(restored);
     if (action === "restore" && method === "POST") {
       if (isStale) return failure("STALE_SNAPSHOT");
       const target = project.history.find(({ id }) => id === restored);
@@ -197,6 +223,15 @@ export class FakeServer {
         const { path: file = "", content = "" } = input;
         return Response.json(project.commit("MANUAL", { ...project.head.files, [file]: content }));
       }
+      case "DELETE /files":
+      case "POST /files/move": {
+        if (isStale) return failure("STALE_SNAPSHOT");
+        const { path: file = "", newPath } = input;
+        const { [file]: content = "", ...rest } = project.head.files;
+        return Response.json(project.commit("MANUAL", newPath === undefined ? rest : { ...rest, [newPath]: content }));
+      }
+      case "GET /download":
+        return new Response("PK", { headers: { "content-disposition": 'attachment; filename="shop.zip"' } });
       case "GET /snapshots":
         return Response.json(query.has("before") ? [] : project.history.toReversed());
       case "GET /messages":
@@ -207,6 +242,10 @@ export class FakeServer {
           url: `http://${SLUG}.preview.localhost:3002/__forge/open?ticket=${randomUUID()}`,
           expiresAt: NOW,
         });
+      case "GET /publish": return Response.json(this.publish);
+      case "DELETE /publish":
+        this.publish = { live: null, latest: null };
+        return none();
       case "DELETE /deploy":
         this.hasPreview = false;
         return none();

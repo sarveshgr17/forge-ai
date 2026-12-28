@@ -6,9 +6,9 @@ import * as service from "./service.ts";
 import { type JwtConfig, signAccessToken } from "./tokens.ts";
 
 const PREFIX = "/api/auth";
-const REFRESH_COOKIE = "forge_refresh";
+export const REFRESH_COOKIE = "forge_refresh";
 // Browsers accept Secure cookies from localhost, so this needs no development exception.
-const COOKIE_OPTIONS: CookieSerializeOptions = {
+export const COOKIE_OPTIONS: CookieSerializeOptions = {
   httpOnly: true,
   secure: true,
   sameSite: "lax",
@@ -30,7 +30,7 @@ export async function registerAuthRoutes(app: FastifyInstance, jwt: JwtConfig): 
 
   await app.register(
     (routes, _options, done) => {
-      const { prisma } = routes;
+      const { prisma, accounts } = routes;
       const limited = { config: { rateLimit: AUTH_RATE_LIMIT } };
 
       routes.addHook("onRequest", (_request, reply, next) => {
@@ -39,7 +39,9 @@ export async function registerAuthRoutes(app: FastifyInstance, jwt: JwtConfig): 
       });
 
       routes.post("/signup", limited, async (request, reply) => {
-        const session = await service.signup(prisma, signupSchema.parse(request.body));
+        const input = signupSchema.parse(request.body);
+        const session = await service.signup(prisma, input, { isVerified: !accounts.hasEmail });
+        accounts.welcome(session.user);
         reply.code(201);
         return startSession(reply, session);
       });

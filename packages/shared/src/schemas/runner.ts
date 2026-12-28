@@ -6,7 +6,7 @@ import { fileEntrySchema, filePathSchema } from "./file.ts";
 
 // Jobs, from the API to the runner.
 
-export const QUEUES = { deploy: "deploy", sync: "sync", reap: "reap", check: "check" } as const;
+export const QUEUES = { deploy: "deploy", sync: "sync", reap: "reap", check: "check", publish: "publish" } as const;
 
 /** Lets the runner continue the trace of the request that asked for a job. */
 const traceSchema = z.record(z.string(), z.string()).optional();
@@ -15,8 +15,15 @@ const traceSchema = z.record(z.string(), z.string()).optional();
 export const sandboxJobSchema = z.object({ sessionId: z.uuid(), slug: previewSlugSchema });
 export type SandboxJob = z.infer<typeof sandboxJobSchema>;
 
-/** `endsBy` is when the sandbox ends however busy it is. */
-export const deployJobSchema = sandboxJobSchema.extend({ endsBy: z.iso.datetime(), trace: traceSchema });
+/**
+ * `endsBy` is when the sandbox ends however busy it is. With `reuse`, there should be one already,
+ * to be brought up to date.
+ */
+export const deployJobSchema = sandboxJobSchema.extend({
+  endsBy: z.iso.datetime(),
+  reuse: z.boolean().optional(),
+  trace: traceSchema,
+});
 export type DeployJob = z.infer<typeof deployJobSchema>;
 
 export const syncJobSchema = z.object({ sessionId: z.uuid(), trace: traceSchema });
@@ -25,6 +32,10 @@ export type SyncJob = z.infer<typeof syncJobSchema>;
 /** Builds an app whose files are not committed yet. Its sandbox is named by `checkId`. */
 export const checkJobSchema = z.object({ checkId: z.uuid(), slug: previewSlugSchema, trace: traceSchema });
 export type CheckJob = z.infer<typeof checkJobSchema>;
+
+/** Builds an app for the public. Its sandbox is named by `publicationId`. */
+export const publishJobSchema = z.object({ publicationId: z.uuid(), slug: previewSlugSchema, trace: traceSchema });
+export type PublishJob = z.infer<typeof publishJobSchema>;
 
 // The internal API, which the runner calls.
 
@@ -88,6 +99,14 @@ export const checkResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("skipped") }),
 ]);
 export type CheckResult = z.infer<typeof checkResultSchema>;
+
+/** `built` comes after every file has been sent. `skipped` means that we could not build it. */
+export const publishResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("built") }),
+  z.object({ status: z.literal("failed"), output: z.string().max(MAX_APP_OUTPUT) }),
+  z.object({ status: z.literal("skipped") }),
+]);
+export type PublishResult = z.infer<typeof publishResultSchema>;
 
 export const reportSyncedSchema = z.object({ snapshotId: z.uuid() });
 

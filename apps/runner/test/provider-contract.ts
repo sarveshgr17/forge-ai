@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import type { SandboxProvider, SandboxSpec } from "../src/providers/types.ts";
 
@@ -72,6 +74,15 @@ export function describeProviderContract(name: string, createHarness: () => Harn
         expect(await get(sessionId, target)).toEqual({ status: 200, body: "changed" });
       });
 
+      it("restarts the app, and leaves its files alone", async () => {
+        await provider.stop(sessionId);
+        await expect(get(sessionId, target)).rejects.toThrow();
+        await provider.stop(sessionId); // nothing to stop
+        await provider.start(sessionId);
+        await provider.waitUntilReady(sessionId);
+        expect(await get(sessionId, target)).toEqual({ status: 200, body: "changed" });
+      });
+
       it("writes any path that a project may have, byte for byte", async () => {
         const long = `${"folder/".repeat(40)}file.ts`;
         const files = [
@@ -127,6 +138,21 @@ export function describeProviderContract(name: string, createHarness: () => Harn
       expect(exitCode).toBe(0);
     });
 
+    it("starts from the starter app's packages, also without a connection to npm", async () => {
+      const starter = join(import.meta.dirname, "../../api/templates/starter");
+      const spec = newSpec();
+      onTestFinished(() => provider.destroy(spec.sessionId));
+      await provider.create(spec);
+      const files = await Promise.all(
+        ["package.json", "package-lock.json"].map(async (path) => ({ path, content: await readFile(join(starter, path)) })),
+      );
+      files.push(text(".npmrc", "registry=https://registry.invalid/\nfetch-retries=0\n"));
+      await provider.sync(spec.sessionId, { files, deleted: [] });
+      await provider.install(spec.sessionId);
+      const { exitCode } = await exec(spec.sessionId, ["node_modules/.bin/vite", "--version"]);
+      expect(exitCode).toBe(0);
+    });
+
     it("runs the programs that dependencies such as esbuild bring", async () => {
       const sessionId = await createWith({ postinstall: "cp /bin/true ./program && ./program" });
       await provider.install(sessionId);
@@ -151,6 +177,16 @@ export function describeProviderContract(name: string, createHarness: () => Harn
       expect(await provider.build(good)).toBeUndefined();
       const bad = await createWith({ build: "echo the-reason; exit 2" });
       expect(await provider.build(bad)).toContain("the-reason");
+    });
+
+    it("reads what the build made, byte for byte, and nothing if it made nothing", async () => {
+      const script = "mkdir -p dist/assets && printf '\\000\\377' > dist/assets/a.bin && echo page > dist/index.html && ln -s /etc/passwd dist/link";
+      const sessionId = await createWith({ build: script });
+      expect(await provider.readSite(sessionId)).toEqual([]);
+      expect(await provider.build(sessionId)).toBeUndefined();
+      const files = (await provider.readSite(sessionId)).toSorted((a, b) => a.path.localeCompare(b.path));
+      expect(files.map(({ path }) => path)).toEqual(["assets/a.bin", "index.html"]);
+      expect(files[0]?.content).toEqual(Buffer.from([0, 255]));
     });
 
     it("rejects if the build was killed, which says nothing about the app", async () => {

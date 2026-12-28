@@ -12,7 +12,7 @@ const { version } = require(join(core, "package.json")) as { version: string };
 const IMAGE = `mcr.microsoft.com/playwright:v${version}-noble`;
 
 /** The names that a user's browser finds on this machine, by the containers that serve them. */
-const hosts = (web: string) => `MAP *.preview.localhost preview-proxy:3002, MAP localhost ${web}`;
+const hosts = (web: string) => `MAP *.preview.localhost preview-proxy:3002, MAP *.apps.localhost preview-proxy:3002, MAP localhost ${web}`;
 
 /** Runs in the container. The host's Playwright then drives the browser over a WebSocket. */
 const serve = (wsPath: string, web: string) => `

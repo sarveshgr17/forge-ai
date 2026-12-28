@@ -38,6 +38,13 @@ export const saveFileSchema = z.object({
 });
 export type SaveFileInput = z.infer<typeof saveFileSchema>;
 
+export const deleteFileSchema = z.object({ path: filePathSchema, baseSnapshotId: z.uuid() });
+export type DeleteFileInput = z.infer<typeof deleteFileSchema>;
+
+/** `path` becomes `newPath`, which must be free. */
+export const moveFileSchema = deleteFileSchema.extend({ newPath: filePathSchema });
+export type MoveFileInput = z.infer<typeof moveFileSchema>;
+
 /** Query of a file read. Without `snapshotId` it reads the head. */
 export const readFileSchema = z.object({ path: filePathSchema, snapshotId: z.uuid().optional() });
 export type ReadFileInput = z.infer<typeof readFileSchema>;

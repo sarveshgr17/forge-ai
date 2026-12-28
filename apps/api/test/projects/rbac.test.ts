@@ -43,6 +43,21 @@ const ROUTES: Row[] = [
   { method: "PATCH", url: "/api/projects/:projectId", role: "OWNER", success: 200, body: () => ({ name: "New" }) },
   { method: "DELETE", url: "/api/projects/:projectId", role: "OWNER", success: 204 },
   { method: "GET", url: "/api/projects/:projectId/members", role: "VIEWER", success: 200 },
+  { method: "GET", url: "/api/projects/:projectId/download", role: "VIEWER", success: 200 },
+  {
+    method: "DELETE",
+    url: "/api/projects/:projectId/files",
+    role: "EDITOR",
+    success: 200,
+    body: ({ headId }) => ({ path: "src/App.tsx", baseSnapshotId: headId }),
+  },
+  {
+    method: "POST",
+    url: "/api/projects/:projectId/files/move",
+    role: "EDITOR",
+    success: 200,
+    body: ({ headId }) => ({ path: "src/App.tsx", newPath: "src/Home.tsx", baseSnapshotId: headId }),
+  },
   {
     method: "POST",
     url: "/api/projects/:projectId/members",
@@ -95,6 +110,16 @@ const ROUTES: Row[] = [
   { method: "DELETE", url: "/api/projects/:projectId/deploy", role: "EDITOR", success: 204 },
   { method: "GET", url: "/api/projects/:projectId/deploy/:jobId/stream", role: "VIEWER", success: 200 },
   { method: "POST", url: "/api/projects/:projectId/preview-ticket", role: "VIEWER", success: 200 },
+  { method: "GET", url: "/api/projects/:projectId/publish", role: "VIEWER", success: 200 },
+  { method: "POST", url: "/api/projects/:projectId/publish", role: "OWNER", success: 202 },
+  { method: "DELETE", url: "/api/projects/:projectId/publish", role: "OWNER", success: 204 },
+  { method: "GET", url: "/api/projects/:projectId/publish/stream", role: "VIEWER", success: 200 },
+  { method: "GET", url: "/api/projects/:projectId/data", role: "OWNER", success: 200, query: "?environment=PREVIEW" },
+  { method: "GET", url: "/api/projects/:projectId/data/records", role: "OWNER", success: 200, query: "?environment=PREVIEW&collection=notes" },
+  { method: "GET", url: "/api/projects/:projectId/data/users", role: "OWNER", success: 200, query: "?environment=PREVIEW" },
+  { method: "DELETE", url: "/api/projects/:projectId/data/records/:recordId", role: "OWNER", success: 204 },
+  { method: "DELETE", url: "/api/projects/:projectId/data/users/:appUserId", role: "OWNER", success: 204 },
+  { method: "DELETE", url: "/api/projects/:projectId/data/collections/:collection", role: "OWNER", success: 204, query: "?environment=LIVE" },
 ];
 
 const RANK = { VIEWER: 0, EDITOR: 1, OWNER: 2 };
@@ -102,6 +127,9 @@ const ROLES = ["OWNER", "EDITOR", "VIEWER"] as const;
 
 let app: FastifyInstance;
 let owner: Actor;
+/** They take turns, because one user may own only so many projects. */
+let creators: Actor[];
+let created = 0;
 let actors: Record<ProjectRole, Actor>;
 let member: Actor;
 let outsider: Actor;
@@ -111,6 +139,7 @@ beforeAll(async () => {
   app = await buildApp(testConfig, { model: scriptedModel(reply()) });
   await app.ready();
   const create = () => createActor(app);
+  creators = await Promise.all([create(), create(), create()]);
   const [creator, OWNER, EDITOR, VIEWER, ...others] = await Promise.all([
     create(), create(), create(), create(), create(), create(), create(),
   ]);
@@ -122,8 +151,9 @@ afterAll(() => app.close());
 
 /** A fresh project, so that no request sees what another one changed. */
 async function createTarget(): Promise<Target> {
-  const { id: projectId, headSnapshotId: headId } = await createProject(owner);
+  const { id: projectId, headSnapshotId: headId } = await createProject(creators[created++ % creators.length] ?? owner);
   await Promise.all([
+    setRole(app, projectId, owner, "VIEWER"), // only looks
     ...ROLES.map((role) => setRole(app, projectId, actors[role], role)),
     setRole(app, projectId, member, "EDITOR"),
   ]);
@@ -137,7 +167,9 @@ function send(actor: Actor, row: Row, target: Target): Promise<LightMyRequestRes
     .replace(":projectId", target.projectId)
     .replace(":userId", target.memberId)
     .replace(":snapshotId", target.headId)
-    .replace(":jobId", target.jobId);
+    .replace(":jobId", target.jobId)
+    .replace(/:(?:recordId|appUserId)/, crypto.randomUUID())
+    .replace(":collection", "notes");
   return actor.send(row.method, url + (row.query ?? ""), row.body?.(target));
 }
 

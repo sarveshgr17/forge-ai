@@ -109,10 +109,39 @@ it("a redeploy replaces the project's sandbox, even at the cap", async () => {
 
   expect(await session(old.id)).toMatchObject({ status: "STOPPED" });
   expect((await session(old.id)).endedAt).not.toBeNull();
+  expect(next.slug).toBe(old.slug);
   expect(await liveSessions(api, { projectId: project.id })).toMatchObject([{ id: next.id }]);
   // One job waits for the old sandbox's time to run out. The other removes it now.
   const reaps = (await jobsOf(old.id)).filter((job) => job.queueName === "reap");
   expect(reaps.filter((job) => job.delay === 0)).toHaveLength(1);
+});
+
+it("a redeploy keeps a sandbox that is ready, and its address", async () => {
+  const { ada, project, deploy, report, session, jobsOf } = await startWithProject();
+  const first = await deploy(ada, project.id);
+  await report(first.id, { status: "READY" });
+  const again = await deploy(ada, project.id);
+  expect(again).toMatchObject({ id: first.id, slug: first.slug, status: "QUEUED" });
+  expect(again.jobId).not.toBe(first.jobId);
+  const jobs = await jobsOf(first.id);
+  expect(jobs.find(({ id }) => id === again.jobId)?.data).toMatchObject({ reuse: true });
+  expect(jobs.filter(({ queueName, delay }) => queueName === "reap" && delay === 0)).toEqual([]);
+  expect(await report(first.id, { status: "READY" }).then((r) => r.json<object>())).toMatchObject({ accepted: true });
+  expect((await session(first.id)).endedAt).toBeNull();
+});
+
+it("a redeploy replaces a sandbox that is somebody else's, or that must end soon", async () => {
+  const { app, ada, project, deploy, session } = await startWithProject();
+  const eve = await createActor(app);
+  await setRole(app, project.id, eve, "EDITOR");
+  const hers = await createSession(app, { projectId: project.id, userId: eve.userId, status: "READY" });
+  const next = await deploy(ada, project.id);
+  expect(next.id).not.toBe(hers.id);
+  expect(await session(hers.id)).toMatchObject({ status: "STOPPED" });
+
+  const createdAt = new Date(Date.now() - 225 * MINUTE);
+  await app.prisma.sandboxSession.update({ where: { id: next.id }, data: { status: "READY", createdAt } });
+  expect((await deploy(ada, project.id)).id).not.toBe(next.id);
 });
 
 it("leaves one sandbox when the same project is deployed several times at once", async () => {

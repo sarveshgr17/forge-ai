@@ -94,6 +94,23 @@ services:
       timeout: 5s
       retries: 30
 
+  # Catches every email that we send, so that nobody gets one. Read them at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:v1.28
+    environment:
+      MP_MAX_MESSAGES: "500"
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   # Brings the database up to date, and exits. The API waits for that.
   migrate:
     image: forge-migrate
@@ -155,6 +172,10 @@ services:
       PREVIEW_API_TOKEN: ${PREVIEW_API_TOKEN:-forge-local-preview-token-0123456789}
       PREVIEW_SECRET: ${PREVIEW_SECRET:-forge-local-preview-secret-0123456789}
       PREVIEW_URL: http://preview.localhost:${PREVIEW_PORT:-3002}
+      SITES_URL: http://apps.localhost:${PREVIEW_PORT:-3002}
+      EMAIL_DISABLED: ${EMAIL_DISABLED:-false}
+      SMTP_URL: ${SMTP_URL:-smtp://mailpit:1025}
+      EMAIL_FROM: ${EMAIL_FROM:-Forge.ai <forge@localhost>}
       STRIPE_DISABLED: ${STRIPE_DISABLED:-true}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
@@ -228,6 +249,7 @@ services:
       PREVIEW_API_TOKEN: ${PREVIEW_API_TOKEN:-forge-local-preview-token-0123456789}
       PREVIEW_SECRET: ${PREVIEW_SECRET:-forge-local-preview-secret-0123456789}
       PREVIEW_URL: http://preview.localhost:${PREVIEW_PORT:-3002}
+      SITES_URL: http://apps.localhost:${PREVIEW_PORT:-3002}
     ports:
       - "127.0.0.1:${PREVIEW_PORT:-3002}:3002"
     read_only: true
@@ -295,7 +317,9 @@ services:
 
   # Only here so that `up --build` also builds the image that sandboxes use.
   sandbox-image:
-    build: infra/sandbox
+    build:
+      context: .
+      dockerfile: infra/sandbox/Dockerfile
     image: forge-sandbox:local
     scale: 0
 

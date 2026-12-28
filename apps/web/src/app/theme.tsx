@@ -3,13 +3,13 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, us
 export type Theme = "light" | "dark" | "system";
 
 interface ThemeState {
-  /** What the user chose. Like everything that is not on the server, it lasts until a reload (D88). */
+  /** What the user chose. Kept by the server for those who are signed in (`PrefsProvider`). */
   theme: Theme;
   resolved: "light" | "dark";
   setTheme: (theme: Theme) => void;
 }
 
-const ThemeContext = createContext<ThemeState | undefined>(undefined);
+export const ThemeContext = createContext<ThemeState | undefined>(undefined);
 
 const darkMode = () => window.matchMedia("(prefers-color-scheme: dark)");
 function subscribe(listener: () => void) {

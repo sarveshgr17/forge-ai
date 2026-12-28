@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { z } from "zod";
+import type { MailConfig } from "./lib/mailer.ts";
 import type { S3Config } from "./lib/s3.ts";
 import type { AiConfig } from "./modules/ai/model.ts";
 import type { StripeConfig } from "./modules/billing/stripe.ts";
@@ -78,11 +79,21 @@ const envSchema = z.object({
   PREVIEW_URL: z
     .url({ protocol: /^https?$/ })
     .refine(isOrigin, "Must be an origin, with no path"),
+  /** Published apps are on subdomains of this. In production, on a domain of their own. */
+  SITES_URL: z
+    .url({ protocol: /^https?$/ })
+    .refine(isOrigin, "Must be an origin, with no path"),
   /** Without payments nobody can change plans. Unless this is set, the keys are needed. */
   STRIPE_DISABLED: z.enum(["true", "false"]).default("false"),
   STRIPE_SECRET_KEY: z.string().default(""),
   STRIPE_WEBHOOK_SECRET: z.string().default(""),
   STRIPE_PRO_PRICE_ID: z.string().default(""),
+  /** Without email, addresses are not verified. Unless this is set, both others are needed. */
+  EMAIL_DISABLED: z.enum(["true", "false"]).default("false"),
+  /** Such as smtps://user:password@smtp.example.com:465. */
+  SMTP_URL: z.union([z.literal(""), z.url({ protocol: /^smtps?$/ })]).default(""),
+  /** Such as "Forge.ai <hello@example.com>". */
+  EMAIL_FROM: z.string().default(""),
   /** Must be the same for the API and the runner. */
   QUEUE_PREFIX: z.string().min(1).default("forge:jobs"),
   /** What the runner uses. Only recorded here. */
@@ -102,6 +113,12 @@ const envSchema = z.object({
   }
   if ([env.INTERNAL_API_TOKEN, env.PREVIEW_API_TOKEN].includes(env.METRICS_TOKEN)) {
     refuse("METRICS_TOKEN", "Must differ from the other tokens");
+  }
+  if (env.SITES_URL === env.PREVIEW_URL) refuse("SITES_URL", "Must differ from PREVIEW_URL");
+  if (env.EMAIL_DISABLED === "false") {
+    for (const name of ["SMTP_URL", "EMAIL_FROM"] as const) {
+      if (env[name] === "") refuse(name, "Needed, unless EMAIL_DISABLED=true");
+    }
   }
   if (env.STRIPE_DISABLED === "true") return;
   for (const name of STRIPE_KEYS) {
@@ -126,8 +143,11 @@ export interface Config {
   /** How long requests in progress may take when the server closes. */
   drainTimeoutMs: number;
   preview: PreviewConfig;
+  sitesUrl: string;
   /** Null when payments are switched off. */
   stripe: StripeConfig | null;
+  /** Null when this server sends no email. */
+  mail: MailConfig | null;
   queuePrefix: string;
   sandbox: SandboxSettings;
   checkTimeoutMs: number;
@@ -181,6 +201,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     },
     drainTimeoutMs: DRAIN_TIMEOUT_MS,
     preview: { url: data.PREVIEW_URL, secret: data.PREVIEW_SECRET },
+    sitesUrl: data.SITES_URL,
     stripe:
       data.STRIPE_DISABLED === "true"
         ? null
@@ -189,6 +210,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
             webhookSecret: data.STRIPE_WEBHOOK_SECRET,
             proPriceId: data.STRIPE_PRO_PRICE_ID,
           },
+    mail: data.EMAIL_DISABLED === "true" ? null : { smtpUrl: data.SMTP_URL, from: data.EMAIL_FROM },
     queuePrefix: data.QUEUE_PREFIX,
     sandbox: {
       provider: data.SANDBOX_PROVIDER,

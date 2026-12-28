@@ -36,8 +36,8 @@ const checkRecordSchema = z.object({
 });
 export type CheckRecord = z.infer<typeof checkRecordSchema>;
 
-/** Also in that list, if a turn that thinks reached its token or time limit. */
-const cutShortSchema = z.object({ wasCutShort: z.literal(true) });
+/** Also in that list, if a turn had to stop early. */
+const cutShortSchema = z.object({ wasCutShort: z.literal(true), isOutOfTokens: z.boolean().optional() });
 export type TurnRecord = ToolCallRecord | CheckRecord | z.infer<typeof cutShortSchema>;
 
 /** Reads `ChatMessage.toolCalls`, and skips what this version does not know. */
@@ -45,22 +45,27 @@ export function readRecords(value: unknown): {
   calls: ToolCallRecord[];
   checks: ChatCheck[];
   wasCutShort: boolean;
+  isOutOfTokens: boolean;
   buildError: string | undefined;
 } {
   const list: unknown[] = Array.isArray(value) ? value : [];
   const checks = list.flatMap((item) => checkRecordSchema.safeParse(item).data ?? []);
+  const cuts = list.flatMap((item) => cutShortSchema.safeParse(item).data ?? []);
   const last = checks.at(-1);
   return {
     calls: list.flatMap((item) => toolCallRecordSchema.safeParse(item).data ?? []),
     checks: checks.map(({ check, step }) => ({ status: check, step })),
-    wasCutShort: list.some((item) => cutShortSchema.safeParse(item).success),
+    wasCutShort: cuts.length > 0,
+    isOutOfTokens: cuts.some(({ isOutOfTokens }) => isOutOfTokens),
     buildError: last?.check === "failed" ? (last.output ?? "") : undefined,
   };
 }
 
+const CHANGES = new Set(["write_file", "edit_file", "delete_file", "enable_backend"]);
+
 function changedPaths(data: ToolCallRecord[]): string[] {
   const changes = data.filter(
-    ({ name, status }) => status === "completed" && (name === "write_file" || name === "delete_file"),
+    ({ name, status }) => status === "completed" && CHANGES.has(name),
   );
   return [...new Set(changes.flatMap(({ paths }) => paths))];
 }

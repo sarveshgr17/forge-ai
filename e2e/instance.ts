@@ -63,8 +63,9 @@ async function servesInside(container: Docker.Container): Promise<boolean> {
 
 /**
  * A second API with an Nginx in front, next to those of Compose: the same images, database,
- * queues and runner. It differs in two ways. Its model is scripts/fake-gemini.ts, so that tests
- * never call Google, whatever key is in .env. And we know its signing key, and may kill it.
+ * queues and runner. It differs in three ways. Its model is scripts/fake-gemini.ts, so that tests
+ * never call Google, whatever key is in .env. We know its signing key, and may kill it. And
+ * it sends no email, so that its users need not confirm their address (accounts.e2e.ts does).
  */
 export async function startInstance(): Promise<Instance> {
   const id = randomUUID().slice(0, 8);
@@ -97,6 +98,7 @@ export async function startInstance(): Promise<Instance> {
     const env = {
       ...envOf(info),
       DATABASE_POOL_SIZE: "10", // Postgres allows 100 in all
+      EMAIL_DISABLED: "true",
       GOOGLE_GENERATIVE_AI_API_KEY: "fake",
       GOOGLE_GENERATIVE_AI_BASE_URL: `http://${gemini.name}:8080`,
       JWT_PRIVATE_KEY: jwt.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),

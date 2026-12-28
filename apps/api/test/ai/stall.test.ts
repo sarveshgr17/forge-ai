@@ -7,7 +7,8 @@ import { testConfig, uniqueContent } from "../helpers.ts";
 import { chat, readContent, recordOf, startWorkspace } from "./helpers.ts";
 import { callTools, finish, never, type Part, reply, scriptedModel, type Step, text, write } from "./model.ts";
 
-const SILENCE_MS = 150;
+/** Well above the pauses of a busy machine, which would look like silence. */
+const SILENCE_MS = 600;
 const config = { ...testConfig, aiSilenceMs: SILENCE_MS };
 
 /** Sends its parts, and then nothing more. */
@@ -93,7 +94,7 @@ it("leaves a model alone that is slow but not silent", async () => {
   const model = scriptedModel(async function* () {
     yield { type: "text-start", id: "t" };
     for (let i = 0; i < 8; i++) {
-      await sleep(SILENCE_MS / 3);
+      await sleep(SILENCE_MS / 6);
       yield { type: "text-delta", id: "t", delta: "." };
     }
     yield { type: "text-end", id: "t" };

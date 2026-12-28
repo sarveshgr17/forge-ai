@@ -19,6 +19,7 @@ configMapGenerator:
     literals:
       - WEB_ORIGIN=https://forge.example
       - PREVIEW_URL=https://preview.forge-usercontent.example
+      - SITES_URL=https://forge-apps.example
       - S3_ENDPOINT=https://s3.example.com
       - S3_BUCKET=forge-prod
   - name: runner-config
@@ -31,6 +32,7 @@ configMapGenerator:
     behavior: merge
     literals:
       - PREVIEW_URL=https://preview.forge-usercontent.example
+      - SITES_URL=https://forge-apps.example
 
 replicas:
   - { name: api, count: 2 }

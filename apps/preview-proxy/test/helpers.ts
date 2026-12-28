@@ -25,6 +25,7 @@ export const env = {
   PREVIEW_API_TOKEN: "test-preview-token-0123456789abcdef",
   PREVIEW_SECRET: "test-preview-secret-0123456789abcdef",
   PREVIEW_URL: "http://preview.localhost:3002",
+  SITES_URL: "http://apps.localhost:3002",
 };
 
 export const newSlug = () => randomUUID().replaceAll("-", "").slice(0, 24);

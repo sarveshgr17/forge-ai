@@ -7,6 +7,7 @@ import { handleError, registerErrors } from "../plugins/errors.ts";
 import { registerRequestMetrics } from "../plugins/metrics.ts";
 import { registerPathGuard } from "../plugins/path-guard.ts";
 import { registerTracing } from "../plugins/tracing.ts";
+import { registerAppRoutes } from "./app-routes.ts";
 import { registerInternalRoutes } from "./routes.ts";
 
 declare module "fastify" {
@@ -17,7 +18,7 @@ declare module "fastify" {
 }
 
 /**
- * The API for apps/runner, one route for apps/preview-proxy, which has a token of its own
+ * The API for apps/runner, some routes for apps/preview-proxy, which has a token of its own
  * because it faces the internet, and the metrics, which have another. It has its own port, which must never be published, and
  * it closes together with the public app, whose connections it shares.
  */
@@ -50,6 +51,7 @@ export async function buildInternalServer(
     done();
   });
   registerInternalRoutes(internal, app);
+  registerAppRoutes(internal, app);
   if (config.telemetry.metricsToken !== "") {
     const { registry } = app.metrics;
     internal.get("/metrics", { config: { caller: "prometheus" } }, async (_request, reply) =>

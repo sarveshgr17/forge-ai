@@ -31,8 +31,8 @@ export async function listMessages(
     return row && { isThink: row.isThink, tokens: row.chargedTokens };
   };
   const checksOf = (toolCalls: unknown) => {
-    const { checks, wasCutShort } = readRecords(toolCalls);
-    return { checks, wasCutShort };
+    const { checks, wasCutShort, isOutOfTokens } = readRecords(toolCalls);
+    return { checks, wasCutShort, isOutOfTokens };
   };
   return rows.map(({ toolCalls, snapshot, ...row }) => ({
     ...row,

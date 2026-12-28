@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   checkFilesSchema,
   type CheckResult,
+  type PublishResult,
   type ExpireResult,
   expireResultSchema,
   reconcileResultSchema,
@@ -14,7 +15,7 @@ import {
   sandboxFilesSchema,
 } from "@forge/shared";
 import { carrierOf } from "@forge/telemetry";
-import { type FileChanges, SandboxError } from "./providers/types.ts";
+import { type FileChanges, SandboxError, type SiteFile } from "./providers/types.ts";
 
 /** Changes that bring a sandbox to a snapshot, with their contents. */
 export interface Download {
@@ -35,11 +36,16 @@ export interface InternalApi {
   /** The files to build. Undefined when nobody waits for the check any more. */
   checkFiles: (checkId: string) => Promise<FileChanges | undefined>;
   reportCheck: (checkId: string, result: CheckResult) => Promise<void>;
+  /** The files to publish. Undefined when that is over. */
+  publicationFiles: (publicationId: string) => Promise<FileChanges | undefined>;
+  addPublishedFiles: (publicationId: string, files: SiteFile[]) => Promise<void>;
+  reportPublication: (publicationId: string, result: PublishResult) => Promise<void>;
 }
 
 const ATTEMPTS = 4;
 const TIMEOUT_MS = 15_000;
 const DOWNLOADS_AT_ONCE = 8;
+const UPLOADS_AT_ONCE = 4;
 /** All files are in memory at once. */
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
@@ -135,6 +141,31 @@ export function createInternalApi({
       const found = await call("GET", `/checks/${checkId}/files`);
       if (found === undefined) return undefined;
       return { files: await downloadAll(checkFilesSchema.parse(found).files), deleted: [] };
+    },
+    async publicationFiles(publicationId) {
+      const found = await call("GET", `/publications/${publicationId}/files`);
+      if (found === undefined) return undefined;
+      return { files: await downloadAll(checkFilesSchema.parse(found).files), deleted: [] };
+    },
+    async addPublishedFiles(publicationId, files) {
+      const queue = files.values(); // shared, so each file is taken once
+      await Promise.all(
+        Array.from({ length: UPLOADS_AT_ONCE }, async () => {
+          for (const { path, content } of queue) {
+            const target = `${url}/internal/publications/${publicationId}/files?path=${encodeURIComponent(path)}`;
+            const response = await fetchWithRetry(target, {
+              method: "POST",
+              headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream", ...carrierOf() },
+              body: new Uint8Array(content),
+            });
+            await response.body?.cancel();
+            if (!response.ok) throw new Error(`Sending ${path} answered ${String(response.status)}`);
+          }
+        }),
+      );
+    },
+    async reportPublication(publicationId, result) {
+      await call("POST", `/publications/${publicationId}/result`, result);
     },
     async reportCheck(checkId, result) {
       await call("POST", `/checks/${checkId}/result`, result);

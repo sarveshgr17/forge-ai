@@ -8,7 +8,7 @@ const USER = {
   id: "0199b2a0-0000-7000-8000-000000000001",
   email: "ada@example.com",
   name: "Ada",
-  createdAt: "2026-01-01T00:00:00.000Z",
+  createdAt: "2026-01-01T00:00:00.000Z", isEmailVerified: true,
 };
 const TOKEN = "secret-access-token";
 

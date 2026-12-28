@@ -7,6 +7,7 @@ import { Tip } from "../../components/ui/Tip.tsx";
 import { cn } from "../../lib/cn.ts";
 import { hasCode, messageOf } from "../../lib/http.ts";
 import { copyText } from "../projects/link.ts";
+import { FileActions } from "./FileActions.tsx";
 import { FileIcon } from "./FileIcon.tsx";
 import { useContent } from "./queries.ts";
 import type { Drafts } from "./useDrafts.ts";
@@ -23,6 +24,7 @@ export function Editor({
   staged,
   canEdit,
   isGenerating,
+  onMoved,
 }: {
   projectId: string;
   head: SnapshotDetail;
@@ -32,6 +34,7 @@ export function Editor({
   staged: string | undefined;
   canEdit: boolean;
   isGenerating: boolean;
+  onMoved: (path: string) => void;
 }) {
   const sha256 = head.files.find((file) => file.path === path)?.sha256;
   const saved = useContent({ projectId, path, sha256, snapshotId: head.id });
@@ -138,6 +141,18 @@ export function Editor({
             <Copy className="size-3.5" />
           </Button>
         </Tip>
+        {canEdit && (
+          <FileActions
+            // The key closes its dialogs when another file is opened.
+            key={path}
+            projectId={projectId}
+            path={path}
+            hasDraft={draft !== undefined}
+            isDisabled={isGenerating || sha256 === undefined}
+            onMoved={onMoved}
+            onDeleted={discard}
+          />
+        )}
         {canEdit && <Button look="primary" size="sm" className="h-7 px-3" disabled={!canSave} onClick={submit}>Save</Button>}
       </div>
       {notice && <div className="p-2">{notice}</div>}

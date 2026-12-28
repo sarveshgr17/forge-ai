@@ -12,6 +12,12 @@ export interface FileChanges {
   deleted: string[];
 }
 
+/** A file that the build of an app made. */
+export interface SiteFile {
+  path: string;
+  content: Buffer;
+}
+
 /** The end of what an app printed, without colours. */
 export const printable = (output: string): string =>
   stripVTControlCharacters(output).slice(-MAX_APP_OUTPUT).toWellFormed();
@@ -58,8 +64,12 @@ export interface SandboxProvider {
    * if it did not. Rejects if it could not run to its end, which says nothing about the app.
    */
   build: (sessionId: string) => Promise<string | undefined>;
+  /** What the build has put in `dist`. Rejects if that is more than an app may publish. */
+  readSite: (sessionId: string) => Promise<SiteFile[]>;
   /** Starts the dev server, without waiting for it. */
   start: (sessionId: string) => Promise<void>;
+  /** Ends the dev server, so that it can be started again. Does nothing if there is none. */
+  stop: (sessionId: string) => Promise<void>;
   /** Resolves when the app answers. Rejects with START_FAILED. */
   waitUntilReady: (sessionId: string) => Promise<void>;
   /** Safe to repeat, to run twice at once, and to call for a sandbox that never existed. */

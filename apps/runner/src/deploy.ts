@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { InternalApi } from "./api.ts";
 import { printable, SandboxError, type SandboxProvider } from "./providers/types.ts";
 import type { Routes } from "./routes.ts";
+import { catchUp } from "./sync.ts";
 
 export interface Deps {
   api: InternalApi;
@@ -26,7 +27,7 @@ export async function removeSandbox(
   { provider, routes }: Pick<Deps, "provider" | "routes">,
   { sessionId, slug }: { sessionId: string; slug: string },
 ): Promise<void> {
-  await routes.delete(slug);
+  await routes.delete(slug, sessionId);
   await provider.destroy(sessionId);
 }
 
@@ -35,12 +36,36 @@ export async function removeSandbox(
  * in the middle.
  */
 export function createDeployer({ api, provider, routes, log }: Deps) {
-  return async ({ sessionId, slug, endsBy }: DeployJob): Promise<void> => {
+  /** Restarts the app in the sandbox it has (D100). Returns false if that takes a new sandbox. */
+  async function restart(
+    { sessionId, slug }: DeployJob,
+    report: (input: ReportStatusInput) => Promise<void>,
+  ): Promise<boolean> {
+    try {
+      if ((await routes.get(slug))?.sessionId !== sessionId) return false;
+      await report({ status: "SYNCING" });
+      const snapshotId = await catchUp({ api, provider }, sessionId);
+      await provider.stop(sessionId);
+      await provider.start(sessionId);
+      await provider.waitUntilReady(sessionId);
+      if (snapshotId !== undefined) await api.synced(sessionId, snapshotId);
+    } catch (error) {
+      if (error instanceof NotAccepted) throw error;
+      log.warn({ err: error, sessionId }, "Could not reuse a sandbox; making a new one");
+      return false;
+    }
+    await report({ status: "READY" });
+    return true;
+  }
+
+  return async (job: DeployJob): Promise<void> => {
+    const { sessionId, slug, endsBy } = job;
     const report = async (input: ReportStatusInput) => {
       const { accepted, status } = await api.report(sessionId, input);
       if (!accepted) throw new NotAccepted(status);
     };
     try {
+      if (job.reuse && (await restart(job, report))) return;
       await report({ status: "PROVISIONING" });
       await provider.destroy(sessionId); // from a run that died
       const { ref, target } = await provider.create({ sessionId, slug });

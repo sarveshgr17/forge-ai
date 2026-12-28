@@ -29,6 +29,18 @@ async function signIn(page: Page, { email, password }: User, path = "/dashboard"
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+it("keeps the theme after a reload, and only the page's content scrolls", async () => {
+  const user = await signUp();
+  const page = await (await newContext()).newPage();
+  await signIn(page, user, "/settings");
+  const saved = page.waitForResponse((response) => response.url().endsWith("/preferences") && response.request().method() === "PATCH");
+  await page.locator("label", { hasText: "Dark" }).click();
+  expect((await saved).status()).toBe(200);
+  expect(await page.evaluate("document.documentElement.scrollHeight - window.innerHeight")).toBe(0);
+  await page.reload();
+  await page.locator("html.dark").waitFor();
+});
+
 const contentOf = async (user: User, projectId: string, path = "src/App.tsx") => {
   const url = `/api/projects/${projectId}/files/content?path=${encodeURIComponent(path)}`;
   return ((await (await user.call("GET", url)).json()) as { content: string }).content;
@@ -146,7 +158,7 @@ it("tabs that refresh at the same moment all stay signed in, and sign out togeth
   // With a token used twice, the API would have ended the session (D19).
   await page.reload();
   await page.getByText(/Payments are switched off/).waitFor();
-  await page.getByText(/^0 of 1,000,000$/).waitFor();
+  await page.getByText("0% of the daily limit").waitFor();
 
   await page.getByRole("button", { name: "Account" }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();

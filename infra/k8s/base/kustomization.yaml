@@ -4,7 +4,8 @@
 # secrets. Before the first deploy, create these three in the namespace `forge`:
 #   api-secrets            DATABASE_URL, REDIS_URL, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
 #                          JWT_PRIVATE_KEY, INTERNAL_API_TOKEN, PREVIEW_API_TOKEN, PREVIEW_SECRET,
-#                          GOOGLE_GENERATIVE_AI_API_KEY, and Stripe's keys or STRIPE_DISABLED=true
+#                          GOOGLE_GENERATIVE_AI_API_KEY, Stripe's keys or STRIPE_DISABLED=true,
+#                          and SMTP_URL and EMAIL_FROM or EMAIL_DISABLED=true
 #   runner-secrets         INTERNAL_API_TOKEN, REDIS_URL
 #   preview-proxy-secrets  PREVIEW_API_TOKEN, PREVIEW_SECRET, REDIS_URL
 # For metrics, add the same METRICS_TOKEN to all three, and a NetworkPolicy that lets your

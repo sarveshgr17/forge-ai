@@ -1,6 +1,6 @@
 # Forge.ai
 
-Describe a web app, watch an AI write it file by file, edit the code yourself, go back to any version, and run it in an isolated live preview. Forge.ai is multi-tenant: it runs code that strangers and a language model wrote, next to other people's projects.
+Describe a web app, watch an AI write it file by file, edit the code yourself, go back to any version, run it in an isolated live preview, and publish it for everybody. Forge.ai is multi-tenant: it runs code that strangers and a language model wrote, next to other people's projects.
 
 It is a TypeScript monorepo with two runtime boundaries. The **control plane** holds the data and every secret. The **execution plane** runs untrusted code and holds none of them.
 
@@ -39,6 +39,7 @@ flowchart TB
   runner -- "internal API: status, presigned URLs" --> api
   runner -- "files as a tar" --> sandbox
   proxy -- "HTTP, WebSocket" --> sandbox
+  proxy -- "published files, app data" --> api
   redis -- "slug to sandbox" --> proxy
   sandbox --> npm
 ```
@@ -48,7 +49,7 @@ flowchart TB
 | `apps/api` | Auth, projects, files, snapshots, AI, billing. Fastify 5, Prisma 7 |
 | `apps/web` | React 18, TanStack Query, Monaco, Tailwind CSS |
 | `apps/runner` | Creates, fills and removes sandboxes. Has no database or storage credentials |
-| `apps/preview-proxy` | The only way into a sandbox |
+| `apps/preview-proxy` | The only way into a sandbox. Also serves published apps |
 | `packages/shared` | Zod schemas, typed SSE events and error codes, for both ends |
 | `infra`, `k6`, `e2e` | Kubernetes manifests, observability, load test, end-to-end tests |
 
@@ -60,9 +61,11 @@ flowchart TB
 - **AI turns.** A tool loop on the Vercel AI SDK v7, streamed as typed events. All of a turn's files become one snapshot, or none do. Tokens are reserved in a Postgres ledger before each call and settled once, also after a disconnect or a crash.
 - **Sandboxes.** One `SandboxProvider` interface with two adapters: hardened Docker containers for local work and CI, and gVisor pods under PSA `restricted` on Kubernetes. Both pass the same contract tests. Every sandbox has an idle limit, a hard limit and a reconciler behind it.
 - **Private previews.** The API signs a ticket that works once within 60 seconds. The proxy exchanges it for a cookie that opens one preview, and never shows that cookie to the app inside.
+- **Publishing.** An app is built once and served as files, so it costs nothing while nobody looks. A build that fails leaves the old version up.
+- **A backend for generated apps.** Accounts and collections with five tested kinds of access, on the app's own origin. Preview and published app keep separate data.
 - **Observability.** OpenTelemetry traces from the request through the queue to the runner, Prometheus metrics without user or project IDs, a Grafana dashboard and alerts.
 
-The reasons, and what each choice costs, are in [87 short decision records](docs/DECISIONS.md).
+The reasons, and what each choice costs, are in [108 short decision records](docs/DECISIONS.md).
 
 ## Quick start
 
@@ -72,7 +75,9 @@ You need Docker 28 or later with Compose. No `.env` is needed.
 docker compose up -d --build --wait
 ```
 
-Open <http://localhost:5173>. Everything but chat works without a key. For chat, put a Gemini key in `.env` and run the command again:
+Open <http://localhost:5173>. The emails that Forge.ai sends, such as the link to confirm your address, arrive in a local inbox at <http://localhost:8025> and go nowhere else. To send real ones, set `SMTP_URL` and `EMAIL_FROM` in `.env`. Published apps are at `http://<name>.apps.localhost:3002`, for this computer only.
+
+Everything but chat works without a key. For chat, put a Gemini key in `.env` and run the command again:
 
 ```bash
 echo 'GOOGLE_GENERATIVE_AI_API_KEY=...' >> .env

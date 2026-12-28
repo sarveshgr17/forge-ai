@@ -7,34 +7,34 @@ import { LoadError, Loading, Notice } from "../../components/ui/Notice.tsx";
 import { cn } from "../../lib/cn.ts";
 import { messageOf } from "../../lib/http.ts";
 import { Card } from "../settings/SettingsLayout.tsx";
+import { percentOf } from "./percent.ts";
 import { useBilling } from "./useBilling.ts";
 
-const number = new Intl.NumberFormat("en");
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
 
 function Usage({ usage: { usedTokens, limitTokens, think } }: Pick<Billing, "usage">) {
   // A turn that was under way when the limit was reached can go over it.
-  const shown = Math.min(usedTokens, limitTokens);
+  const shown = Math.min(100, Math.floor((usedTokens / limitTokens) * 100));
   const isFull = usedTokens >= limitTokens;
   return (
-    <Card title="Tokens used today">
+    <Card title="AI used today">
       <p className="text-2xl font-semibold tracking-[-0.03em] text-fg-heading tabular-nums">
-        {number.format(usedTokens)} of {number.format(limitTokens)}
+        {percentOf(usedTokens, limitTokens)} of the daily limit
       </p>
       <div
         role="progressbar"
-        aria-label="Tokens used today"
+        aria-label="AI used today"
         aria-valuemin={0}
-        aria-valuemax={limitTokens}
+        aria-valuemax={100}
         aria-valuenow={shown}
         className="mt-4 h-2 overflow-hidden rounded-full bg-fg/[0.08]"
       >
         <div
           className={cn("h-full rounded-full", isFull ? "bg-danger" : "bg-linear-to-r/srgb from-brand-blue via-brand-violet to-brand-rose")}
-          style={{ width: `${String((shown / limitTokens) * 100)}%` }}
+          style={{ width: `${String(shown)}%` }}
         />
       </div>
-      <p className="mt-3 text-fg-3">Chat uses tokens. The count starts again at midnight UTC.</p>
+      <p className="mt-3 text-fg-3">Every AI reply counts, and long ones count more. The limit resets at midnight UTC.</p>
       {think && think.limit !== null && (
         <p className="mt-3 flex justify-between border-t border-line pt-3">
           <span className="text-fg-2">Think messages today</span>

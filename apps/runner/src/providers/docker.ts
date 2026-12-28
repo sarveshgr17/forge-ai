@@ -46,7 +46,7 @@ export function createDockerProvider({
   async function run(
     sessionId: string,
     command: string[],
-    { timeoutMs, stdin, env = {} }: RunOptions,
+    { timeoutMs, stdin, env = {}, stdout }: RunOptions,
   ): Promise<{ exitCode: number | null; output: string }> {
     const exec = await containerOf(sessionId).exec({
       Cmd: command,
@@ -59,7 +59,7 @@ export function createDockerProvider({
     const output = createTail();
     const sink = output.open();
     try {
-      docker.modem.demuxStream(stream, sink, sink);
+      docker.modem.demuxStream(stream, stdout ?? sink, sink);
       if (stdin) stream.write(stdin);
       await finished(stream, { writable: false, signal: AbortSignal.timeout(timeoutMs) });
     } catch (cause) {

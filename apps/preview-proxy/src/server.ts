@@ -1,17 +1,20 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse, STATUS_CODES } from "node:http";
 import type { Duplex } from "node:stream";
 import {
+  APP_API_PATH,
   PREVIEW_OPEN_PATH,
   PREVIEW_RESERVED_PATH,
   type PreviewRoute,
   previewOrigin,
   previewSlugSchema,
+  siteNameSchema,
 } from "@forge/shared";
 import { openSpan, SpanKind } from "@forge/telemetry";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { Registry } from "prom-client";
 import { createActivityReporter } from "./activity.ts";
+import { createApps, TooLarge, TooMany } from "./apps.ts";
 import type { Config } from "./config.ts";
 import { createCookies } from "./cookie.ts";
 import { createForwarder } from "./proxy.ts";
@@ -34,10 +37,12 @@ class Refusal extends Error {
 
 const notFound = () => new Refusal(404, "This preview does not exist, or it has ended.");
 const unreachable = (cause: unknown) => new Refusal(502, "The app did not answer.", { cause });
-const toRefusal = (error: unknown) =>
-  error instanceof Refusal
-    ? error
-    : new Refusal(503, "Previews are unavailable. Try again.", { cause: error });
+function toRefusal(error: unknown): Refusal {
+  if (error instanceof Refusal) return error;
+  if (error instanceof TooLarge) return new Refusal(413, "This is too much data for one request.");
+  if (error instanceof TooMany) return new Refusal(429, "This app has too many visitors. Try again in a minute.");
+  return new Refusal(503, "This is unavailable at the moment. Try again.", { cause: error });
+}
 
 /** Only what the sandbox could take for `..`: an app's own paths may have any other escape. */
 function isUnsafePath(url: string): boolean {
@@ -60,7 +65,7 @@ export interface ProxyServer {
 }
 
 export function createProxyServer({
-  config: { baseUrl, secret, api },
+  config: { baseUrl, sitesUrl, secret, api },
   redis,
   log,
   activityIntervalMs,
@@ -77,11 +82,24 @@ export function createProxyServer({
   const reportActivity = createActivityReporter({ api, log, intervalMs: activityIntervalMs });
   const webSockets = new Set<Duplex>();
   const metrics = createMetrics(() => webSockets.size);
+  const apps = createApps({ api, redis, previewUrl: baseUrl, sitesUrl });
   const suffix = `.${new URL(baseUrl).hostname}`;
+  const siteSuffix = `.${new URL(sitesUrl).hostname}`;
 
   /** The port is ignored, because the one we listen on need not be the one that browsers see. */
+  const hostOf = (incoming: IncomingMessage) =>
+    (incoming.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
+
+  /** The published app that a request is for. */
+  function siteOf(incoming: IncomingMessage): string | undefined {
+    const host = hostOf(incoming);
+    if (!host.endsWith(siteSuffix)) return undefined;
+    const name = siteNameSchema.safeParse(host.slice(0, -siteSuffix.length));
+    return name.success ? name.data : undefined;
+  }
+
   function slugOf(incoming: IncomingMessage): string | undefined {
-    const host = (incoming.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
+    const host = hostOf(incoming);
     if (!host.endsWith(suffix)) return undefined;
     const slug = previewSlugSchema.safeParse(host.slice(0, -suffix.length));
     return slug.success ? slug.data : undefined;
@@ -107,6 +125,29 @@ export function createProxyServer({
     }
     reportActivity(route.sessionId);
     return until;
+  }
+
+  /** Paths that could mean something else to the API do not get there. */
+  const isDataPath = (path: string) =>
+    path.startsWith(APP_API_PATH) && /^[\w-]+(?:\/[\w-]+)*$/.test(path.slice(APP_API_PATH.length));
+
+  /** Everybody may open a published app, so there is nobody to check. */
+  async function serveSite(incoming: IncomingMessage, response: ServerResponse, name: string): Promise<void> {
+    const { url = "", method, headers } = incoming;
+    const path = url.split("?", 1)[0] ?? "";
+    if (path.startsWith(PREVIEW_RESERVED_PATH)) {
+      if (!isDataPath(path)) throw new Refusal(404, "Not found.");
+      // The cookie is SameSite=Lax, which other apps on our domain get around.
+      if (headers.origin !== undefined && headers.origin !== previewOrigin(sitesUrl, name)) {
+        throw new Refusal(403, "Requests from other sites are not allowed.");
+      }
+      await apps.callData(incoming, response, { environment: "live", name });
+      return;
+    }
+    if (method !== "GET" && method !== "HEAD") throw new Refusal(405, "This app only has pages.");
+    if (!(await apps.serveFile(incoming, response, name))) {
+      throw new Refusal(404, "There is nothing at this address.");
+    }
   }
 
   function logRefusal(incoming: IncomingMessage, { status, cause }: Refusal): void {
@@ -158,6 +199,12 @@ export function createProxyServer({
       if (isUnsafePath(url)) throw new Refusal(400, "Invalid path.");
       const path = url.split("?", 1)[0] ?? "";
 
+      const site = siteOf(incoming);
+      if (site !== undefined) {
+        passOn?.();
+        await serveSite(incoming, response, site);
+        return;
+      }
       if (slugOf(incoming) === undefined) {
         // For health checks, which ask by address.
         if (path === "/ready") await redis.ping();
@@ -169,6 +216,11 @@ export function createProxyServer({
       const { slug, route, origin } = preview;
 
       if (path.startsWith(PREVIEW_RESERVED_PATH)) {
+        if (isDataPath(path)) {
+          await authorize(incoming, preview);
+          await apps.callData(incoming, response, { environment: "preview", name: slug });
+          return;
+        }
         if (path !== PREVIEW_OPEN_PATH || method !== "GET") throw notFound();
         const ticket = new URL(url, origin).searchParams.get("ticket") ?? "";
         const claims = await redeem(ticket, slug);
@@ -189,7 +241,7 @@ export function createProxyServer({
       passOn?.();
       forward.http(incoming, response, { target: route.target, origin, onUnreachable });
     };
-    if (slugOf(incoming) === undefined) {
+    if (slugOf(incoming) === undefined && siteOf(incoming) === undefined) {
       handle().catch(refuse); // a health check, or nothing of ours
       return;
     }

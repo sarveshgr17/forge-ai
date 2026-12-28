@@ -1,6 +1,8 @@
 export * from "./errors.ts";
 export * from "./events/chat.ts";
 export * from "./events/deploy.ts";
+export * from "./schemas/account.ts";
+export * from "./schemas/app-data.ts";
 export * from "./schemas/auth.ts";
 export * from "./schemas/billing.ts";
 export * from "./schemas/chat.ts";
@@ -8,5 +10,6 @@ export * from "./schemas/deploy.ts";
 export * from "./schemas/file.ts";
 export * from "./schemas/preview.ts";
 export * from "./schemas/project.ts";
+export * from "./schemas/publish.ts";
 export * from "./schemas/runner.ts";
 export * from "./schemas/snapshot.ts";

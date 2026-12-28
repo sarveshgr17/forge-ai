@@ -24,6 +24,7 @@ export const METRICS_TOKEN = "test-metrics-token-0123456789abcdef";
 export const PREVIEW_API_TOKEN = "test-preview-token-0123456789abcdef";
 export const PREVIEW_SECRET = "test-preview-secret-0123456789abcdef";
 export const PREVIEW_URL = "https://preview.forge.test";
+export const SITES_URL = "https://apps.forge.test";
 
 const { privateKey } = generateKeyPairSync("ed25519");
 
@@ -41,7 +42,9 @@ export const testEnv = {
   PREVIEW_API_TOKEN,
   PREVIEW_SECRET,
   PREVIEW_URL,
+  SITES_URL,
   STRIPE_DISABLED: "true",
+  EMAIL_DISABLED: "true",
   QUEUE_PREFIX,
   ...testS3Env,
 };

@@ -36,4 +36,15 @@ export async function openProject(server: FakeServer, project: FakeProject) {
 
 /** The stand-in for Monaco (test/setup.ts). */
 export const code = () => screen.findByRole<HTMLTextAreaElement>("textbox", { name: /^Code of / });
+/** The line that says what a turn did. Of the latest turn, if there are several. */
+export const activityLine = async () => {
+  const lines = await screen.findAllByRole("button", { name: /^Activity: / });
+  const line = lines.at(-1);
+  if (!line) throw new Error("No activity");
+  return line;
+};
+/** The rows of one section of an open drawer, or none if the section is left out. */
+export const section = (name: "Plan" | "Inspected" | "Edited" | "Outcome") =>
+  [...(screen.queryByRole("list", { name })?.children ?? [])].map((row) =>
+    [...row.children].filter(({ tagName }) => tagName !== "svg").map(({ textContent }) => textContent).filter(Boolean).join(" ") || row.textContent);
 export const button = (name: string | RegExp) => screen.getByRole("button", { name });

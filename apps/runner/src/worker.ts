@@ -1,9 +1,10 @@
-import { checkJobSchema, deployJobSchema, QUEUES, sandboxJobSchema, syncJobSchema } from "@forge/shared";
+import { checkJobSchema, deployJobSchema, publishJobSchema, QUEUES, sandboxJobSchema, syncJobSchema } from "@forge/shared";
 import { inSpan, SpanKind } from "@forge/telemetry";
 import { DelayedError, type Job, Queue, Worker } from "bullmq";
 import type { Redis } from "ioredis";
 import { createChecker } from "./check.ts";
 import { createDeployer, type Deps } from "./deploy.ts";
+import { createPublisher } from "./publish.ts";
 import { createReaper } from "./reaper.ts";
 import { createReconciler } from "./reconcile.ts";
 import { createSyncer } from "./sync.ts";
@@ -13,6 +14,7 @@ const RECONCILE = "reconcile";
 const RECONCILE_EVERY_MS = 60_000;
 /** Apart from the deploys, so that neither has to wait for the other. */
 const CHECKS_AT_ONCE = 2;
+const PUBLISHES_AT_ONCE = 1;
 
 export interface RunnerOptions extends Deps {
   /** Needs `maxRetriesPerRequest: null`. The caller closes it. */
@@ -44,6 +46,7 @@ export async function startRunner({
   const sync = createSyncer(deps);
   const reap = createReaper(deps);
   const check = createChecker(deps);
+  const publish = createPublisher(deps);
   const reconcile = createReconciler(deps);
 
   const reaps = new Queue(QUEUES.reap, { connection: redis, prefix });
@@ -73,6 +76,10 @@ export async function startRunner({
     work(QUEUES.check, CHECKS_AT_ONCE, (job) => {
       const data = checkJobSchema.parse(job.data);
       return traced("check job", data, () => check(data));
+    }),
+    work(QUEUES.publish, PUBLISHES_AT_ONCE, (job) => {
+      const data = publishJobSchema.parse(job.data);
+      return traced("publish job", data, () => publish(data));
     }),
     work(QUEUES.reap, 5, async (job, token) => {
       if (job.name === RECONCILE) {

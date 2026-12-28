@@ -42,8 +42,10 @@ export const chatEventSchema = z.discriminatedUnion("event", [
     event: z.literal("usage"),
     data: z.object({
       tokens: z.int().nonnegative(),
-      /** A turn that thinks reached its token or time limit, so it may be unfinished. */
+      /** The turn had to stop early, so it may be unfinished. What it did is saved. */
       wasCutShort: z.boolean().optional(),
+      /** That was because the user has no tokens left for the day. */
+      isOutOfTokens: z.boolean().optional(),
     }),
   }),
   z.object({

@@ -137,7 +137,7 @@ export function createK8sProvider({
   // The cluster's DNS adds the rest of the name.
   const hostOf = (sessionId: string) => `${nameOf(sessionId)}.${SERVICE}.${namespace}.svc`;
 
-  async function run(sessionId: string, command: string[], { timeoutMs, stdin, env }: RunOptions) {
+  async function run(sessionId: string, command: string[], { timeoutMs, stdin, env, stdout }: RunOptions) {
     const variables = Object.entries(env ?? {}).map(([name, value]) => `${name}=${value}`);
     const output = createTail();
     // Never ended, because older protocols can only do that by closing the connection.
@@ -149,7 +149,7 @@ export function createK8sProvider({
       nameOf(sessionId),
       CONTAINER,
       variables.length > 0 ? ["env", ...variables, ...command] : command,
-      output.open(),
+      stdout ?? output.open(),
       output.open(),
       input ?? null,
       false,

@@ -29,6 +29,8 @@ export interface Auth {
   login: (input: LoginInput) => Promise<void>;
   signup: (input: SignupInput) => Promise<void>;
   logout: () => Promise<void>;
+  /** For what works without signing in, such as links from emails. */
+  post: (path: "forgot-password" | "reset-password" | "verify-email", body: object) => Promise<void>;
   close: () => void;
 }
 
@@ -134,6 +136,10 @@ export function createAuth({
         if (!response.ok) throw await toError(response);
         signOut();
       }),
+    async post(path, body) {
+      const response = await post(path, body);
+      if (!response.ok) throw await toError(response);
+    },
     close: () => { channel.close(); },
   };
 }

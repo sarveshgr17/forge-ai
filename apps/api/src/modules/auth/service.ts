@@ -13,9 +13,14 @@ export interface Session {
   refreshToken: string;
 }
 
-function toUser({ id, email, name, createdAt }: UserRow): User {
-  return { id, email, name, createdAt: createdAt.toISOString() };
+export function toUser({ id, email, name, emailVerifiedAt, createdAt }: UserRow): User {
+  return { id, email, name, isEmailVerified: emailVerifiedAt !== null, createdAt: createdAt.toISOString() };
 }
+
+export const isTaken = (error: unknown): boolean =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+export const emailTaken = (cause?: unknown) =>
+  new DomainError("EMAIL_TAKEN", "That email is already registered", { cause });
 
 function newToken(familyId: string) {
   const { token, tokenHash } = createRefreshToken();
@@ -23,7 +28,11 @@ function newToken(familyId: string) {
   return { token, row: { familyId, tokenHash, expiresAt } };
 }
 
-export async function signup(prisma: PrismaClient, input: SignupInput): Promise<Session> {
+export async function signup(
+  prisma: PrismaClient,
+  input: SignupInput,
+  { isVerified }: { isVerified: boolean },
+): Promise<Session> {
   const passwordHash = await hashPassword(input.password);
   const { token, row } = newToken(randomUUID());
   try {
@@ -32,16 +41,14 @@ export async function signup(prisma: PrismaClient, input: SignupInput): Promise<
         email: input.email,
         name: input.name,
         passwordHash,
+        emailVerifiedAt: isVerified ? new Date() : null,
         subscription: { create: {} },
         refreshTokens: { create: row },
       },
     });
     return { user: toUser(user), refreshToken: token };
   } catch (cause) {
-    if (cause instanceof Prisma.PrismaClientKnownRequestError && cause.code === "P2002") {
-      throw new DomainError("EMAIL_TAKEN", "That email is already registered", { cause });
-    }
-    throw cause;
+    throw isTaken(cause) ? emailTaken(cause) : cause;
   }
 }
 

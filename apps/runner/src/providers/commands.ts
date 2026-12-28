@@ -1,6 +1,7 @@
 import { Writable } from "node:stream";
-import { pack } from "tar-stream";
-import { type FileChanges, SandboxError, type SandboxProvider } from "./types.ts";
+import { filePathSchema, MAX_SITE_BYTES, MAX_SITE_FILES } from "@forge/shared";
+import { extract, pack } from "tar-stream";
+import { type FileChanges, SandboxError, type SandboxProvider, type SiteFile } from "./types.ts";
 
 /** Where the dev server listens in every sandbox. */
 export const PORT = 5173;
@@ -18,9 +19,23 @@ const READY_TIMEOUT_MS = 60_000;
 /** How much of a command's output is kept for the logs. */
 const OUTPUT_LIMIT = 4000;
 
-const START = `rm -f /tmp/dev.exited
+/** An app that brings no packages of its own starts from the ones in the image (D99). */
+const SEED = "[ -e node_modules ] || [ ! -d /opt/starter/node_modules ] || cp -a /opt/starter/node_modules .";
+
+const START = `echo $$ > /tmp/dev.pid
+rm -f /tmp/dev.exited
 npm run dev -- --host 0.0.0.0 --port ${String(PORT)} --strictPort > /tmp/dev.log 2>&1
 touch /tmp/dev.exited`;
+
+/** Ends the dev server with everything that it started, and waits until it is gone. */
+const STOP = `pid=$(cat /tmp/dev.pid 2>/dev/null) || exit 0
+kill -TERM "-$pid" 2>/dev/null
+for i in $(seq 50); do
+  kill -0 "-$pid" 2>/dev/null || { rm -f /tmp/dev.pid; exit 0; }
+  [ "$i" = 30 ] && kill -KILL "-$pid" 2>/dev/null
+  sleep 0.1
+done
+exit 1`;
 
 /** Runs inside the sandbox, because the runner cannot connect to it. */
 const WAIT_UNTIL_READY = `
@@ -40,6 +55,8 @@ export interface RunOptions {
   /** The command must not wait for the end of its input, which may never come. */
   stdin?: Buffer;
   env?: Record<string, string>;
+  /** Gets the output itself. What the command prints as errors is still returned. */
+  stdout?: Writable;
 }
 
 /** How a provider runs commands in its sandboxes. */
@@ -79,6 +96,51 @@ async function createArchive({ files }: FileChanges): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** Keeps all of what is written to it, up to a limit. */
+function createBuffer(limit: number): { sink: Writable; read: () => Buffer } {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      size += chunk.length;
+      if (size <= limit) chunks.push(chunk);
+      done();
+    },
+  });
+  return {
+    sink,
+    read: () => {
+      if (size > limit) throw tooLarge();
+      return Buffer.concat(chunks);
+    },
+  };
+}
+
+const tooLarge = () => {
+  const message = `The built app has more than ${String(MAX_SITE_FILES)} files or ${String(MAX_SITE_BYTES / 1024 / 1024)} MB.`;
+  return new SandboxError("PROJECT_TOO_LARGE", message, { output: message });
+};
+
+/** Only ordinary files with ordinary names: the app decides what is in the archive. */
+export async function readArchive(archive: Buffer): Promise<SiteFile[]> {
+  const files: SiteFile[] = [];
+  let size = 0;
+  const reader = extract();
+  reader.end(archive);
+  for await (const entry of reader) {
+    const { type, name } = entry.header;
+    const chunks: Buffer[] = [];
+    for await (const chunk of entry) chunks.push(chunk as Buffer);
+    const path = filePathSchema.safeParse(name.replace(/^\.\//, ""));
+    if (type !== "file" || !path.success) continue;
+    const content = Buffer.concat(chunks);
+    size += content.length;
+    files.push({ path: path.data, content });
+    if (files.length > MAX_SITE_FILES || size > MAX_SITE_BYTES) throw tooLarge();
+  }
+  return files;
+}
+
 /** The steps that are the same in every kind of sandbox. */
 export function createCommands(
   { run, runDetached }: Shell,
@@ -90,7 +152,7 @@ export function createCommands(
     hostOf: (sessionId: string) => string;
     installEnv?: Record<string, string>;
   },
-): Pick<SandboxProvider, "sync" | "install" | "build" | "start" | "waitUntilReady"> {
+): Pick<SandboxProvider, "sync" | "install" | "build" | "readSite" | "start" | "stop" | "waitUntilReady"> {
   /**
    * Gives `input` to a command. `head` ends it: closing the input instead would depend on every
    * proxy on the way passing on a half-closed connection.
@@ -116,6 +178,8 @@ export function createCommands(
     },
 
     async install(sessionId) {
+      const seed = await run(sessionId, ["sh", "-c", SEED], { timeoutMs: SYNC_TIMEOUT_MS });
+      if (seed.exitCode !== 0) throw new Error(`Could not copy the packages: ${seed.output}`);
       const env = { ...installEnv, npm_config_cache: "/tmp/npm-cache" };
       // `install` rather than `ci`: an edited package.json need not match the lockfile.
       const command = ["npm", "install", "--no-audit", "--no-fund", "--loglevel=error"];
@@ -146,10 +210,26 @@ export function createCommands(
       return output;
     },
 
+    async readSite(sessionId) {
+      // Room for the headers that tar adds to each file.
+      const buffer = createBuffer(MAX_SITE_BYTES + MAX_SITE_FILES * 2048);
+      const command = ["sh", "-c", "[ ! -d dist ] || tar -c -C dist ."];
+      const { exitCode, output } = await run(sessionId, command, { timeoutMs: SYNC_TIMEOUT_MS, stdout: buffer.sink });
+      if (exitCode !== 0) throw new Error(`Could not read the built app: ${output}`);
+      const archive = buffer.read();
+      return archive.length === 0 ? [] : readArchive(archive);
+    },
+
     async start(sessionId) {
       // Vite refuses host names that it does not know. The preview proxy uses this one.
       const env = { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: hostOf(sessionId) };
-      await runDetached(sessionId, ["sh", "-c", START], env);
+      // A process group of its own, so that `stop` finds all of it.
+      await runDetached(sessionId, ["setsid", "sh", "-c", START], env);
+    },
+
+    async stop(sessionId) {
+      const { exitCode, output } = await run(sessionId, ["sh", "-c", STOP], { timeoutMs: 15_000 });
+      if (exitCode !== 0) throw new Error(`Could not stop the app: ${output}`);
     },
 
     async waitUntilReady(sessionId) {

@@ -19,6 +19,7 @@ configMapGenerator:
     literals:
       - WEB_ORIGIN=https://staging.forge.example
       - PREVIEW_URL=https://preview.forge-staging.example
+      - SITES_URL=https://apps.forge-staging.example
       - S3_ENDPOINT=https://s3.example.com
       - S3_BUCKET=forge-staging
   - name: runner-config
@@ -31,3 +32,4 @@ configMapGenerator:
     behavior: merge
     literals:
       - PREVIEW_URL=https://preview.forge-staging.example
+      - SITES_URL=https://apps.forge-staging.example

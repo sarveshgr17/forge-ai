@@ -120,6 +120,7 @@ export function CodePanel({
             staged={staged[path] ?? undefined}
             canEdit={canEdit}
             isGenerating={isGenerating}
+            onMoved={onSelect}
           />
         )}
       </div>

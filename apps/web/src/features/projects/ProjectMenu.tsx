@@ -1,6 +1,6 @@
 import type { Project } from "@forge/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ellipsis, ExternalLink, Link2, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
+import { Download, Ellipsis, ExternalLink, Link2, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { usePin } from "../../app/prefs.tsx";
@@ -17,6 +17,7 @@ import {
 import { messageOf } from "../../lib/http.ts";
 import { keys } from "../../lib/query-keys.ts";
 import { MembersDialog } from "../members/MembersDialog.tsx";
+import { useDownload } from "./download.ts";
 import { copyProjectLink } from "./link.ts";
 import { ProjectNameDialog } from "./ProjectNameDialog.tsx";
 
@@ -40,6 +41,7 @@ export function ProjectMenu({
   const { isPinned, togglePin } = usePin(project.id);
   const [open, setOpen] = useState<"rename" | "members" | "delete">();
   const close = () => { setOpen(undefined); };
+  const download = useDownload(project.id);
   const remove = useMutation({
     mutationFn: () => api.request(`/api/projects/${project.id}`, { method: "DELETE" }),
     onSuccess: async () => {
@@ -66,6 +68,7 @@ export function ProjectMenu({
           </DropdownItem>
           <DropdownItem onSelect={togglePin}><PinIcon className="size-4" />{isPinned ? "Unpin" : "Pin"}</DropdownItem>
           <DropdownItem onSelect={() => { void copyProjectLink(project.id); }}><Link2 className="size-4" />Copy link</DropdownItem>
+          <DropdownItem onSelect={() => { void download(); }}><Download className="size-4" />Download code</DropdownItem>
           {hasMembers && (
             <DropdownItem onSelect={() => { setOpen("members"); }}><Users className="size-4" />Members</DropdownItem>
           )}
@@ -91,7 +94,7 @@ export function ProjectMenu({
           onConfirm={() => { remove.mutate(); }}
           onClose={close}
         >
-          Its files, history and conversation are deleted for every member. This cannot be undone.
+          Its files, history and conversation are deleted for every member. If the app is published, it goes offline, and everything that people have entered in it is deleted too. This cannot be undone.
         </Confirm>
       )}
     </>

@@ -164,7 +164,7 @@ Manual edits and restores look at it after taking the project's row lock. A turn
 
 ## D33: A turn commits only if the model finished, or used all 10 steps
 
-If the reply is cut off, blocked or left incomplete, or the quota runs out between steps, the turn is FAILED and its files are discarded.
+If the reply is cut off, blocked or left incomplete, the turn is FAILED and its files are discarded. If the quota runs out between steps, the work is kept (D111).
 
 **Why:** Same reason as D3. The step limit is the exception because SPEC 3.3 counts it as the end of a turn, and the result can be rolled back. The quota is only checked when the model wants another step, so a turn that just finished is never thrown away for it.
 
@@ -468,6 +468,8 @@ It has its own Nginx, and shares the images, database, queues and runner of Comp
 
 ## D88: How a user has arranged the app is kept in memory, and lost on a reload
 
+*Replaced by D105.*
+
 This is the theme, pinned and recently viewed projects, the sidebar, the list view and the width of the chat. The theme follows the device until the user picks another.
 
 **Why:** `localStorage` and `sessionStorage` are banned in the web app, so that no token ever ends up there, and an exception for harmless values would weaken the lint rule that makes sure of it. The end-to-end tests also check that the refresh cookie is the only one. To make these last, they belong in the API, per user.
@@ -507,7 +509,7 @@ The model is told the limit and asked to do several things in a step. If the las
 Think is a choice per message. The model then thinks harder (`reasoning: "high"`) and may take 20 steps. When it finishes and files have changed, the API stores them without a snapshot, and the runner runs `npm install` and `npm run build` in a sandbox that lives only for this. If that fails, the model gets the last 4,000 characters of the output and up to two tries to fix it. All of it is one turn: one snapshot, one reservation, one charge.
 
 - FREE has 3 of these messages a UTC day, PRO any number, and each user one at a time. One that fails does not count; one that is stopped does.
-- One may use 300,000 tokens, the reserve for its next step included. No fix starts after 6 minutes, and none goes on after 8, because the turn ends at 10.
+- Only the daily limit caps its tokens (D111). No fix starts after 6 minutes, and none goes on after 8, because the turn ends at 10.
 - If the app still does not build, or a limit is reached, the work is saved with a warning, and the next turn is told. If the provider fails during a fix, the turn fails and nothing is saved, as in D33.
 - If no runner answers in 2 minutes (`CHECK_TIMEOUT_SECONDS`), or our side fails, the work is saved as not checked. A connection to npm that drops three times is on our side too.
 - A check lives in Redis for as long as somebody waits for it. It has no `SandboxSession`, no route, and does not count towards the 2 previews. The runner does two at once, in a queue of their own.
@@ -537,3 +539,98 @@ The runner reports the last 4,000 characters of `npm install` or of the dev serv
 Silent means no output for 60 seconds (`AI_SILENCE_SECONDS`), then 120 and 180 on the next tries, and one stage longer in a message that thinks. The steps that had finished stay. What the silent one had sent is undone, in the changeset and, by `event: retry`, in the browser. After the third time the turn fails as before, except during a fix (D94), where the work is saved with a warning.
 
 **Why:** The provider sometimes stops in the middle, and a turn then hung for 10 minutes and lost everything. The time grows because Gemini sends a file in one piece, so a long one is also silent while it is written. Each try is charged by an estimate, as the provider bills calls that we end (D36).
+
+## D99: The sandbox image contains the starter app's packages
+
+`npm install` took 15 of the 18 seconds of a deploy, for packages that are nearly always the same. The image has them in `/opt/starter`, and the first install in a sandbox copies them before it runs npm. npm then only adds or removes what the project's `package.json` asks for.
+
+**Why:** A cache shared between sandboxes would let one user's code change what another one runs. An image cannot be written to. After a change to the starter's lockfile the image has to be built again; until then installs are only slower.
+
+## D100: "Deploy again" restarts the app in the sandbox that is there
+
+If the caller's own sandbox is ready and has at least one idle period left before its maximum lifetime, the session goes back to QUEUED with a new job. The runner sends it what changed, stops the dev server's process group and starts it again. If any of that fails, the same job makes a new sandbox under the same address.
+
+**Why:** It takes seconds, and the address stays, and with it what the app keeps in the browser. This replaces D42 for that case. Another member's sandbox is still replaced, because it counts against them.
+
+## D101: A project has at most 2,000 files, 1 MB each and 20 MB in all, and a user owns at most 100
+
+Every commit checks this, and so does each file that the AI writes, while it can still correct itself. Creating projects takes the lock on the user, so that two at once cannot both be the last.
+
+**Why:** There was no limit, so one account could fill the storage. No generated app comes near these.
+
+## D102: The AI edits files by replacing text that occurs exactly once
+
+`edit_file` takes pairs of old and new text and applies all of them or none. `write_file` is still there for new files. The `file` event carries the whole new content, so clients did not change.
+
+**Why:** Rewriting a file to change a line costs its full length in output tokens, the most expensive kind. Line numbers or patches would be shorter, but models get them wrong; text that must match exactly fails loudly, and the model can correct it.
+
+## D103: A project has one preview address for ever
+
+The slug belongs to the project (`previewSlug`), not to a deploy. The route in Redis names the session that serves it. An older session can neither replace nor delete the route of a newer one, which a Lua script checks.
+
+**Why:** Each deploy had a new address, so an app lost what it kept in the browser, and open tabs broke. The slug is still random, and still not enough without a ticket. The cost: a removed member who has an open preview keeps it for up to an hour even if the app is deployed again (R8).
+
+## D104: An address has to be confirmed before the AI or publishing can be used, and not before signing in
+
+We send a link when somebody signs up. Until it is opened they can look around, make projects and edit code. Accounts from before count as confirmed. Tokens are 32 random bytes, stored as a hash, for one purpose, and work once: a day to confirm, an hour for a new password. They are behind the `#` of the link, which browsers do not send to servers. A new password ends all sessions. "Forgot password" gives the same answer at the same speed whether or not there is an account. Changing the address or password, and deleting the account, ask for the password again.
+
+Email goes to any SMTP server (`SMTP_URL`). Compose has Mailpit, which delivers nothing and shows everything. `EMAIL_DISABLED=true` counts everybody as confirmed.
+
+**Why:** The AI costs money and publishing is public, so these need somebody whom we can reach. Making people wait for an email before they see anything loses them. SMTP rather than the API of one provider, because all of them offer it.
+
+## D105: How a user has arranged the app is kept by the API
+
+It is one JSON column on `User`, checked by a schema, and saved a moment after the last change. What is changed before it has loaded is applied to what comes. This replaces D88. The web app still stores nothing in the browser.
+
+**Why:** A theme that is gone after a reload looks broken. One column, because nobody ever searches in it.
+
+## D106: Stored files that nothing uses are deleted a day after that was noticed
+
+An hourly job lists old blobs. One that no snapshot and no published app refers to is marked in `UnusedBlob`. If it is still unused a day later, it is deleted. Whoever is about to store the same content takes the mark away first, under a lock that the job also takes. The job also deletes expired tokens and sessions.
+
+**Why:** Content is shared by hash, so deleting a project cannot delete its blobs. The danger is that a blob is deleted just when a new snapshot starts to use it; the wait and the lock are for that.
+
+## D107: Publishing builds the app once and serves the files, without a sandbox
+
+`POST /publish` has the runner build the head in a sandbox that lives only for this. The runner reads `dist` as an archive, takes only ordinary files with valid paths, and hands them to the internal API, which stores them as blobs. When all are there, the project points at the new publication in one transaction. The preview proxy serves `<name>.<SITES_URL>` from there to anybody. The address is made from the project's name when it is first published, and stays. At most 2,000 files and 25 MB, one build at a time per project. One that takes over 10 minutes counts as failed.
+
+**Why:** A running sandbox for each public app would cost memory day and night, and would put a development server on the internet. Files cost nothing while nobody asks for them. A build that fails leaves the old version up. The runner still has no storage credentials. Files go through the proxy and the API, so a very popular app should get a CDN in front; `/assets` may be cached for ever. Published apps have a domain of their own, because they are strangers' pages: not ours, and not that of the previews.
+
+## D108: Generated apps get a database and accounts from Forge, over their own origin
+
+An app says in `forge.data.json` which collections it has, and who may use them: `private`, `shared`, `team`, `public` or `inbox`. The model writes that file and a fixed client with one tool, `enable_backend`. The app calls `/__forge/api` on its own address. The preview proxy knows from the address which app and environment that is, keeps the person's session in an `HttpOnly` cookie, and asks the internal API. Records are JSON in one table.
+
+- The preview uses the collections of the newest version, and the published app those of the published one. Their data and accounts are separate.
+- People who use an app are not users of Forge. The same address in two apps is two accounts.
+- For each app and environment: 10,000 records, 20 MB, 64 KB a record, 1,000 accounts, 600 requests a minute, 60 sign-ins a minute and 10 for one address.
+- The owner sees and deletes everything in the Data tab. Editors do not, because it is other people's data.
+
+**Why:** Most ideas need to keep data, and an app that only pretends to have a login is worse than none. Supabase would have meant another account, keys, and SQL policies that a model gets wrong without anybody noticing. Five fixed kinds of access can be tested once, for all apps. The app never names its project, so its code cannot ask for another one's data. The cost: no search, no relations, no live updates, no email to app users, and so no way for them to reset a password; the owner can delete the account. The rules are per collection and not per field, and a `team` or `public` collection is only as private as its sign-up, which is open to everybody.
+
+## D109: The chat sums up what a turn did in one line, and lists each file once
+
+The line reads like "Explored 3 files · Updated 2 files · Snapshot v14", and opens to the plan, the files that were read, the files that were changed, and the outcome. While the turn runs, it says what is going on. It is closed at first, and again once the saved turn takes the place of the running one. The web app works all of it out from the events and the saved tool calls, so nothing new is sent or stored.
+
+- A file has one row in each list, however often it was read or changed. A call that is running counts first, then the last change that worked, then a failure. So a failed edit that was made good shows as updated, and one that was not is shown but not counted.
+- Deleted files count as updated. One that a turn created and deleted again still shows as deleted, because the tool calls do not say whether it was there before. The version's changes show what is left in the end.
+- Build checks are attempts, not repeats, so each has a row.
+- Of what the AI thinks, only headlines are shown: the last heading of a step's summary, or else its first sentence. While the turn runs it is the latest one, and afterwards that of the first step, folded away. As before, none of it is saved (D92).
+- "Changes" compares the turn's version with the one before. A file can only be opened if it still exists, because the editor would show another one instead.
+
+**Why:** A row for every call told users how the model works, not what it did, and pushed the answer off the screen. Doing this in the browser also covers turns that were saved before. The cost: the order of the calls, and the full text of the thoughts, can no longer be seen.
+
+## D110: The model thinks at medium in normal messages, and at high with Think
+
+**Why:** Google's default depends on the model: `gemini-3.5-flash-lite` hardly thinks at all (`minimal`), so the chat had no thoughts to show (D109), while `gemini-3.8-flash` uses `medium`. Google recommends medium for coding and tool calls. The cost: thinking is billed as output and counts towards the daily limit, and replies start a little later. Even so, the model may send no thoughts for a simple request.
+
+## D111: Only the daily limit caps the tokens of a message, and reaching it keeps the work
+
+A message that thinks could use at most 300,000 tokens, and now has no limit of its own. If the day's tokens run out between two steps of any message, what the finished steps did is saved with a warning, instead of being discarded (this changes D33). With Think, the app is still built, because that costs no tokens. The chat shows how much of the limit was used today (D112), and a turn that ended early has a button to go on, except while no tokens are left.
+
+**Why:** Nearly nine tenths of a long turn's tokens are for sending the conversation again with each step, so the cap ended large but ordinary requests at 15 of their 20 steps. The number of steps, the 10 minutes and the daily limit still bound a turn. Now that one can reach the daily limit more easily, losing the work there would be worse than keeping it unfinished, and it can be rolled back. The cost: two or three large messages can use up a free day.
+
+## D112: Users see shares of the daily limit, never tokens
+
+Each reply, the chat and the billing page show a percentage, rounded down, and "<1%" for less than one. A reply to somebody else's message shows none, because it is a share of that person's limit, which we do not know. The API still sends tokens.
+
+**Why:** Hardly anybody knows what a token is worth, while a share says at once how many more messages are possible. The cost: when somebody changes plans, the shares of their old replies change too.

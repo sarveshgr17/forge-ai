@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CheckResult, ReportStatusInput, SandboxStatus } from "@forge/shared";
+import type { CheckResult, PublishResult, ReportStatusInput, SandboxStatus } from "@forge/shared";
 import { Redis } from "ioredis";
 import { pino } from "pino";
 import { onTestFinished } from "vitest";
 import type { InternalApi } from "../src/api.ts";
-import type { FileChanges, SandboxProvider, SandboxSpec } from "../src/providers/types.ts";
+import type { FileChanges, SandboxProvider, SandboxSpec, SiteFile } from "../src/providers/types.ts";
 import { createRoutes } from "../src/routes.ts";
 import { newSpec } from "./provider-contract.ts";
 
@@ -44,6 +44,9 @@ export function createFakeApi() {
   const sessions = new Map<string, FakeSession>();
   const checks = new Set<string>();
   const checkResults: CheckResult[] = [];
+  const publications = new Set<string>();
+  const published: SiteFile[] = [];
+  const publishResults: PublishResult[] = [];
   const calls: string[] = [];
   const pending: { snapshotId: string; changes: FileChanges }[] = [];
   const end = (session: FakeSession, status: SandboxStatus) => {
@@ -99,6 +102,18 @@ export function createFakeApi() {
       checkResults.push(result);
       return Promise.resolve();
     },
+    publicationFiles(publicationId) {
+      const file = { path: "package.json", content: Buffer.from("{}") };
+      return Promise.resolve(publications.has(publicationId) ? { files: [file], deleted: [] } : undefined);
+    },
+    addPublishedFiles(_publicationId, files) {
+      published.push(...files);
+      return Promise.resolve();
+    },
+    reportPublication(_publicationId, result) {
+      publishResults.push(result);
+      return Promise.resolve();
+    },
   };
 
   return {
@@ -107,6 +122,13 @@ export function createFakeApi() {
     pending,
     checks,
     checkResults,
+    published,
+    publishResults,
+    addPublication(): SandboxSpec {
+      const spec = newSpec();
+      publications.add(spec.sessionId);
+      return spec;
+    },
     addCheck(): SandboxSpec {
       const spec = newSpec();
       checks.add(spec.sessionId);
@@ -153,7 +175,12 @@ export function createFakeProvider() {
       await step("build");
       return fake.buildOutput;
     },
+    async readSite() {
+      await step("readSite");
+      return [{ path: "index.html", content: Buffer.from("<html>") }];
+    },
     start: () => step("start"),
+    stop: () => step("stop"),
     waitUntilReady: () => step("waitUntilReady"),
     async destroy(sessionId) {
       await step("destroy");

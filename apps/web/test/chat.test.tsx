@@ -1,7 +1,7 @@
 import { type ChatEvent, type ChatMessage, MAX_TURN_STEPS } from "@forge/shared";
 import { act, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { button, code, openProject } from "./render.tsx";
+import { activityLine, button, code, openProject, section } from "./render.tsx";
 import { eventStream, FakeServer, failure } from "./server.ts";
 
 async function start() {
@@ -31,7 +31,7 @@ it("shows text, tools and files as they arrive, and then the saved turn", async 
   push({ event: "message", data: { delta: "it." } });
   await screen.findByText("Adding it.");
   push({ event: "tool", data: { toolCallId: "1", name: "write_file", status: "started" } });
-  await screen.findByText("Writing a file");
+  expect((await activityLine()).textContent).toBe("Activity: Writing a file");
   push({ event: "file", data: { action: "write", path: "src/Cart.tsx", content: "cart" } });
   push({ event: "tool", data: { toolCallId: "1", name: "write_file", status: "completed" } });
   await screen.findByRole("button", { name: "src/Cart.tsx" });
@@ -60,7 +60,7 @@ it("stop ends the request and drops the staged files, but keeps what was said", 
   expect(server.callsTo("/chat/stream")[0]?.signal?.aborted).toBe(true);
   await waitFor(() => { expect(screen.queryByRole("button", { name: "half.ts" })).toBeNull(); });
   expect(screen.getByText("Half")).toBeDefined();
-  expect(screen.getByText(/Stopped/)).toBeDefined();
+  expect((await activityLine()).textContent).toBe("Activity: Stopped");
   expect(await code()).toHaveProperty("readOnly", false);
 
   // The server saves it a moment later. It must not show up twice.
@@ -128,45 +128,46 @@ it("loads earlier messages on request", async () => {
   await screen.findByText("Question 1");
 });
 
-/** The text of every step: what the AI thought, and then a row for each tool call. */
-const steps = () => {
-  const list = screen.queryByRole("list", { name: "Progress" });
-  return [...(list?.children ?? [])].map((step) => [
-    ...[...step.querySelectorAll("details")].map((one) => one.textContent),
-    ...[...step.querySelectorAll("[data-tool]")].map((row) => row.textContent),
-  ]);
-};
 type ToolData = Extract<ChatEvent, { event: "tool" }>["data"];
 const tool = (toolCallId: string, name: ToolData["name"], status: ToolData["status"], more: Partial<ToolData> = {}): ChatEvent =>
   ({ event: "tool", data: { toolCallId, name, status, ...more } });
 
-it("shows each step with its thinking and exact files, and keeps them once the turn is saved", async () => {
+it("shows the thought and one line for all that was done, and keeps them once the turn is saved", async () => {
   const { project, user, push, end, send } = await start();
   await send();
   await screen.findByText("Working…");
-  push({ event: "reasoning", data: { delta: "Look ", step: 1 } });
-  push({ event: "reasoning", data: { delta: "first.", step: 1 } });
-  const summary = await screen.findByText("Thinking…");
+  push({ event: "reasoning", data: { delta: "**Planning", step: 1 } });
+  await screen.findByText("Thinking…");
   expect(screen.queryByText("Working…")).toBeNull();
-  expect(summary.closest("details")).toHaveProperty("open", false);
-  await user.click(summary);
-  expect(summary.closest("details")).toHaveProperty("open", true);
+  push({ event: "reasoning", data: { delta: " the cart**\n\nLong text that nobody has to read.", step: 1 } });
+  await screen.findByText("Planning the cart");
+  expect(screen.queryByText(/Long text/)).toBeNull();
 
   // Known by name first, and then with its files.
   push(tool("1", "read_files", "started", { step: 1 }));
-  await waitFor(() => { expect(steps()).toEqual([["ThoughtLook first.", "Reading files"]]); });
+  const line = await activityLine();
+  expect(line.textContent).toBe("Activity: Reading files");
+  const says = (text: string) => waitFor(() => { expect(line.textContent).toBe(`Activity: ${text}`); });
   push(tool("1", "read_files", "started", { step: 1, paths: ["src/App.tsx", "src/main.tsx"] }));
-  await waitFor(() => { expect(steps()[0]?.[1]).toBe("Reading src/App.tsx, src/main.tsx"); });
+  await says("Reading src/App.tsx and 1 more");
   push(tool("1", "read_files", "completed", { step: 1, paths: ["src/App.tsx", "src/main.tsx"] }));
-  push(tool("2", "write_file", "completed", { step: 2, paths: ["src/Cart.tsx"] }));
-  push(tool("3", "delete_file", "completed", { step: 2, paths: ["src/main.tsx"] }));
-  push(tool("4", "write_file", "failed", { step: 2, paths: ["../x"] }));
-  const all = [
-    ["ThoughtLook first.", "Read src/App.tsx, src/main.tsx"],
-    ["Updated src/Cart.tsx", "Deleted src/main.tsx", "Could not update ../x"],
-  ];
-  await waitFor(() => { expect(steps()).toEqual(all); });
+  push(tool("2", "read_files", "completed", { step: 2, paths: ["src/App.tsx"] }));
+  push(tool("3", "write_file", "completed", { step: 2, paths: ["src/Cart.tsx"] }));
+  push(tool("4", "edit_file", "completed", { step: 2, paths: ["src/Cart.tsx"] }));
+  push(tool("5", "delete_file", "completed", { step: 2, paths: ["src/main.tsx"] }));
+  push(tool("6", "write_file", "failed", { step: 2, paths: ["../x"] }));
+  await says("Explored 2 files · Updated 2 files");
   await screen.findByText("Working…");
+  await user.click(line);
+  const expectRows = () => {
+    expect(section("Plan")).toEqual(["Planning the cart"]);
+    expect(section("Inspected")).toEqual(["Read src/App.tsx", "Read src/main.tsx"]);
+    expect(section("Edited").map((row) => row.replace(/ Changes$/, ""))).toEqual([
+      "Updated src/Cart.tsx", "Deleted src/main.tsx", "Could not update ../x",
+    ]);
+  };
+  expectRows();
+  expect(section("Outcome")).toEqual([]);
 
   const { id: snapshotId, version } = project.commit("AI", { "src/App.tsx": "a", "src/Cart.tsx": "c" });
   project.addTurn("Add a cart", "Added.", {
@@ -174,18 +175,25 @@ it("shows each step with its thinking and exact files, and keeps them once the t
     snapshotVersion: version,
     toolCalls: [
       { name: "read_files", paths: ["src/App.tsx", "src/main.tsx"], status: "completed", step: 1 },
+      { name: "read_files", paths: ["src/App.tsx"], status: "completed", step: 2 },
       { name: "write_file", paths: ["src/Cart.tsx"], status: "completed", step: 2 },
+      { name: "edit_file", paths: ["src/Cart.tsx"], status: "completed", step: 2 },
       { name: "delete_file", paths: ["src/main.tsx"], status: "completed", step: 2 },
       { name: "write_file", paths: ["../x"], status: "failed", step: 2 },
     ],
   });
   push({ event: "snapshot", data: { snapshotId, version } });
-  await screen.findByText("Committed snapshot v2");
+  await says("Explored 2 files · Updated 2 files · Snapshot v2");
   end();
   await screen.findByText("Added."); // only the saved turn has it
-  expect(steps()).toEqual(all);
-  expect(screen.getAllByText("Committed snapshot v2")).toHaveLength(1);
   expect(screen.queryByText("Working…")).toBeNull();
+  const saved = await activityLine();
+  expect(screen.getAllByRole("button", { name: /^Activity: / })).toHaveLength(1);
+  expect(saved.textContent).toBe("Activity: Explored 2 files · Updated 2 files · Snapshot v2");
+  expect(saved.getAttribute("aria-expanded")).toBe("false");
+  await user.click(saved);
+  expectRows();
+  expect(section("Outcome")).toEqual(["Committed snapshot v2"]);
 });
 
 it("shows no thinking if there was none", async () => {
@@ -194,48 +202,43 @@ it("shows no thinking if there was none", async () => {
   push({ event: "message", data: { delta: "Hi" } });
   await screen.findByText("Hi");
   expect(screen.queryByText(/^Th(inking…|ought)$/)).toBeNull();
-  expect(steps()).toEqual([]);
+  expect(screen.queryByRole("button", { name: /^Activity: / })).toBeNull();
 });
 
-it("puts events without a step into the latest one", async () => {
-  const { push, send } = await start();
+it("takes events without a step, or without files", async () => {
+  const { user, push, send } = await start();
   await send();
   push(tool("1", "list_files", "completed"));
   push(tool("2", "read_files", "completed", { step: 2, paths: [] }));
   push(tool("3", "delete_file", "started"));
-  await waitFor(() => {
-    expect(steps()).toEqual([
-      ["Looked through the project"],
-      ["Found none of the requested files", "Deleting a file"],
-    ]);
-  });
-});
-
-it("shortens a long list of files until it is opened", async () => {
-  const { user, push, send } = await start();
-  await send();
-  push(tool("1", "read_files", "completed", { step: 1, paths: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] }));
-  await waitFor(() => { expect(steps()).toEqual([["Read a.ts, b.ts, c.ts and 2 more"]]); });
-  await user.click(button("and 2 more"));
-  expect(steps()).toEqual([["Read a.ts, b.ts, c.ts, d.ts, e.ts"]]);
+  const line = await activityLine();
+  await waitFor(() => { expect(line.textContent).toBe("Activity: Deleting a file"); });
+  await user.click(line);
+  expect(section("Inspected")).toEqual(["Looked through the project", "Found none of the requested files"]);
+  expect(section("Edited")).toEqual(["Deleting a file"]);
 });
 
 it("a stopped turn has no call that still seems to run, and says that its files are gone", async () => {
   const { user, push, send } = await start();
   await send();
-  push(tool("1", "write_file", "started", { step: 1, paths: ["half.ts"] }));
-  await waitFor(() => { expect(steps()).toEqual([["Updating half.ts"]]); });
+  push(tool("1", "write_file", "completed", { step: 1, paths: ["done.ts"] }));
+  push(tool("2", "write_file", "started", { step: 1, paths: ["half.ts"] }));
+  const line = await activityLine();
+  await waitFor(() => { expect(line.textContent).toBe("Activity: Updating half.ts"); });
+  await user.click(line);
   await user.click(button("Stop"));
   await screen.findByText("Stopped. File changes from this turn were discarded.");
-  expect(steps()).toEqual([["Did not finish updating half.ts"]]);
+  expect(line.textContent).toBe("Activity: Updated 1 file · Discarded staged changes (aborted)");
+  expect(section("Edited")).toEqual(["Updated done.ts", "Did not finish updating half.ts"]);
 });
 
 it("a failed turn says that its files are gone", async () => {
   const { push, end, send } = await start();
   await send();
+  push(tool("1", "write_file", "completed", { step: 1, paths: ["a.ts"] }));
   push({ event: "error", data: { code: "AI_PROVIDER_FAILED", message: "The AI provider failed." } });
   end();
-  await screen.findByText("This turn did not finish. File changes from this turn were discarded.");
+  await screen.findByText("Updated 1 file · Discarded staged changes (error)");
 });
 
 it("a broken connection does not claim that files were discarded", async () => {
@@ -244,10 +247,10 @@ it("a broken connection does not claim that files were discarded", async () => {
   server.on.set("POST /chat/stream", () => stream.response);
   await send();
   act(() => { stream.push(tool("1", "write_file", "completed", { step: 1, paths: ["a.ts"] })); });
-  await waitFor(() => { expect(steps()).toEqual([["Updated a.ts"]]); });
+  await screen.findByText("Updated 1 file");
   act(() => { stream.fail(); });
   await screen.findByText(/connection was lost/i);
-  expect(screen.queryByText(/discarded|Committed/)).toBeNull();
+  expect((await activityLine()).textContent).toBe("Activity: Updated 1 file");
 });
 
 it("shows what earlier turns did, also those saved by an older server", async () => {
@@ -259,10 +262,9 @@ it("shows what earlier turns did, also those saved by an older server", async ()
   project.addTurn("Two", "Second.", { snapshotId });
   project.addTurn("Three", "Third.", { status: "ABORTED", toolCalls });
   await openProject(server, project);
-  await screen.findByText("Committed snapshot v2");
-  expect(screen.getByText("Saved as a new version.")).toBeDefined();
-  expect(screen.getByText("Stopped. File changes from this turn were discarded.")).toBeDefined();
-  expect(screen.getAllByText(/^Updated/)).toHaveLength(2);
+  await screen.findByText("Updated 1 file · Snapshot v2");
+  expect(screen.getByText("Saved as a new version")).toBeDefined();
+  expect(screen.getByText("Updated 1 file · Discarded staged changes (aborted)")).toBeDefined();
 });
 
 it("warns that a turn ran out of steps, live and once it is saved", async () => {
@@ -292,12 +294,12 @@ it("does not warn if the last step was a reply", async () => {
   const { id: snapshotId, version } = project.commit("AI", { "src/App.tsx": "a" });
   push({ event: "snapshot", data: { snapshotId, version } });
   end();
-  await screen.findByText("Committed snapshot v2");
+  await screen.findByText(/Snapshot v2$/);
   expect(screen.queryByText(/ran out of steps/)).toBeNull();
 });
 
 it("starts a step over when the AI went silent, and forgets what the step had sent", async () => {
-  const { project, push, end, send } = await start();
+  const { project, user, push, end, send } = await start();
   await send();
   push({ event: "message", data: { delta: "First." } });
   push({ event: "tool", data: { toolCallId: "1", name: "write_file", status: "completed", step: 1, paths: ["src/Cart.tsx"] } });
@@ -305,6 +307,7 @@ it("starts a step over when the AI went silent, and forgets what the step had se
   push({ event: "tool", data: { toolCallId: "2", name: "write_file", status: "completed", step: 2, paths: ["src/Half.tsx"] } });
   push({ event: "file", data: { action: "write", path: "src/Half.tsx", content: "half" } });
   push({ event: "message", data: { delta: " Now the" } });
+  await user.click(await activityLine());
   await screen.findByRole("button", { name: "Open src/Half.tsx" });
 
   push({ event: "retry", data: { step: 2, replyLength: 6 } });
@@ -312,7 +315,7 @@ it("starts a step over when the AI went silent, and forgets what the step had se
   await screen.findByText("First.");
   expect(screen.queryByRole("button", { name: "Open src/Half.tsx" })).toBeNull();
   expect(button("Open src/Cart.tsx")).toBeDefined();
-  expect(document.querySelectorAll("[data-tool]")).toHaveLength(1);
+  expect(section("Edited")).toEqual(["Updated src/Cart.tsx"]);
 
   push({ event: "message", data: { delta: " Done." } });
   await screen.findByText("First. Done.");

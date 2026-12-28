@@ -29,10 +29,10 @@ import { getHead } from "../snapshots/service.ts";
 import { type Changeset, createChangeset } from "./changeset.ts";
 import { buildHistory, type CheckRecord, loadTurns, type ToolCallRecord, type TurnRecord } from "./context.ts";
 import { acquireGenerationLock, type GenerationLock } from "./lock.ts";
-import { createMeter, MAX_OUTPUT_TOKENS, MAX_THINK_TOKENS, type Meter } from "./meter.ts";
+import { createMeter, MAX_OUTPUT_TOKENS, type Meter } from "./meter.ts";
 import { type ChatModel, PROVIDER_OPTIONS } from "./model.ts";
 import { buildInstructions, fixRequest } from "./prompt.ts";
-import { createTools } from "./tools.ts";
+import { createTools, type WrittenFile } from "./tools.ts";
 
 /** What counts as the model's first token. */
 const FIRST_PARTS = new Set(["text-delta", "reasoning-delta", "tool-input-start", "tool-input-delta", "tool-call"]);
@@ -95,6 +95,8 @@ interface Turn extends TurnRequest {
   steps: number;
   hasStarted: boolean;
   wasCutShort: boolean;
+  /** Why it was cut short. The user has none left for the day. */
+  isOutOfTokens: boolean;
 }
 
 /** Thrown inside a turn when the client is gone. */
@@ -177,16 +179,23 @@ export function createChatService(
       steps: 0,
       hasStarted: false,
       wasCutShort: false,
+      isOutOfTokens: false,
     };
   }
 
-  /** Whether the turn may take one more step. Reserves the tokens for it. */
-  async function mayGoOn(turn: Turn, isFix = false): Promise<"yes" | "cut short" | "quota"> {
+  /**
+   * Whether the turn may take one more step. Reserves the tokens for it. If not, the turn is cut
+   * short, which keeps what its finished steps did (D111).
+   */
+  async function mayGoOn(turn: Turn, isFix = false): Promise<boolean> {
     const { userId, turnId } = turn;
-    if (isFix && elapsed(turn) > END_FIX_MS) return "cut short";
-    const tokens = turn.meter.tokensWithNextStep();
-    if (turn.think && tokens > MAX_THINK_TOKENS) return "cut short";
-    return (await extendReservation(prisma, { userId, turnId, tokens })) ? "yes" : "quota";
+    if (!isFix || elapsed(turn) <= END_FIX_MS) {
+      const tokens = turn.meter.tokensWithNextStep();
+      if (await extendReservation(prisma, { userId, turnId, tokens })) return true;
+      turn.isOutOfTokens = true;
+    }
+    turn.wasCutShort = true;
+    return false;
   }
 
   /** Runs the model until the turn is done, and then builds and repairs the app if it thinks. */
@@ -203,7 +212,7 @@ export function createChatService(
       if (turn.steps >= MAX_THINK_STEPS || elapsed(turn) > LAST_FIX_MS) return;
       const content = fixRequest(result.output);
       turn.meter.addPrompt(content);
-      if ((await mayGoOn(turn)) !== "yes") return; // the work is saved as it is
+      if (!(await mayGoOn(turn))) return; // the work is saved as it is
       turn.messages.push({ role: "user", content });
       await generate(turn, span, true);
     }
@@ -233,16 +242,16 @@ export function createChatService(
       if (steps > stepsBefore) tries = 1; // it got further than the last time
       log.warn({ turnId, step: steps + 1, tries, silenceMs }, "The AI model went silent");
       span.addEvent("model went silent");
-      const answer = tries > MAX_RETRIES ? "silent" : await mayGoOn(turn, isFix);
-      if (answer === "yes") {
-        await events.send({ event: "retry", data: { step: steps + 1, replyLength: reply.length } });
-        continue;
+      if (tries > MAX_RETRIES) {
+        if (!isFix) throw providerFailed("The AI stopped answering. Try again in a moment.");
+        turn.wasCutShort = true; // what the finished steps did is saved
+        return;
       }
-      if (!isFix && answer === "quota") throw quotaExceeded();
-      if (!isFix && answer === "silent") throw providerFailed("The AI stopped answering. Try again in a moment.");
-      // What the finished steps did is saved.
-      turn.wasCutShort = true;
-      return;
+      if (!(await mayGoOn(turn, isFix))) {
+        if (steps === 0) throw quotaExceeded(); // there is nothing to save
+        return;
+      }
+      await events.send({ event: "retry", data: { step: steps + 1, replyLength: reply.length } });
     }
   }
 
@@ -250,17 +259,18 @@ export function createChatService(
   async function runSteps(turn: Turn, span: Span, isFix: boolean, silenceMs: number): Promise<"done" | "silent"> {
     const { meter, events, log } = turn;
     const { signal } = turn.controller;
-    const quota = { isExhausted: false };
     const stepsBefore = turn.steps;
     const finished: ModelMessage[] = [];
     let undoFiles: () => void = () => undefined;
+    const written = new Map<string, WrittenFile[]>();
     const result = streamText({
       model: turn.model,
       providerOptions: PROVIDER_OPTIONS,
-      ...(turn.think && { reasoning: "high" }),
+      // Always said, because the default differs by model, and the least shows no thoughts (D110).
+      reasoning: turn.think ? "high" : "medium",
       instructions: turn.instructions,
       messages: turn.messages,
-      tools: createTools(turn.changeset),
+      tools: createTools(turn.changeset, written),
       toolCallConcurrency: 1, // so that changes to one file apply in the order they were made
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: signal,
@@ -268,15 +278,7 @@ export function createChatService(
       stopWhen: [
         isStepCount(maxSteps(turn) - stepsBefore),
         // Asked only when the model wants to go on.
-        async ({ steps }) => {
-          if (stepsBefore + steps.length >= maxSteps(turn)) return true;
-          const answer = await mayGoOn(turn, isFix);
-          if (answer === "yes") return false;
-          // A fix that has to stop is no reason to throw away what it was to repair.
-          if (answer === "quota" && !isFix) quota.isExhausted = true;
-          else turn.wasCutShort = true;
-          return true;
-        },
+        async ({ steps }) => stepsBefore + steps.length >= maxSteps(turn) || !(await mayGoOn(turn, isFix)),
       ],
       // The meter listens here and not to the stream below, which can lag behind the next step.
       prepareStep: () => {
@@ -367,6 +369,11 @@ export function createChatService(
           if (!part.dynamic && part.toolName === "write_file") {
             const { path, content } = part.input;
             await events.send({ event: "file", data: { action: "write", path, content } });
+          } else if (!part.dynamic && (part.toolName === "edit_file" || part.toolName === "enable_backend")) {
+            const files = written.get(part.toolCallId) ?? [];
+            written.delete(part.toolCallId);
+            paths = files.map(({ path }) => path);
+            for (const file of files) await events.send({ event: "file", data: { action: "write", ...file } });
           } else if (!part.dynamic && part.toolName === "delete_file") {
             await events.send({ event: "file", data: { action: "delete", path: part.input.path } });
           } else if (!part.dynamic && part.toolName === "read_files") {
@@ -394,7 +401,6 @@ export function createChatService(
         case "error":
           throw providerFailed("The AI provider failed. Try again.", part.error);
         case "finish":
-          if (quota.isExhausted) throw quotaExceeded();
           // Anything else means that the last step was cut off.
           if (part.finishReason === "stop" || part.finishReason === "tool-calls") {
             isDone = true;
@@ -422,7 +428,7 @@ export function createChatService(
     const { _max } = await tx.chatMessage.aggregate({ where: { projectId }, _max: { seq: true } });
     const seq = (_max.seq ?? 0) + 1;
     const shared = { projectId, turnId, status };
-    const cutShort = turn.wasCutShort ? [{ wasCutShort: true as const }] : [];
+    const cutShort = turn.wasCutShort ? [{ wasCutShort: true as const, isOutOfTokens: turn.isOutOfTokens }] : [];
     const toolCalls: TurnRecord[] = [...turn.toolCalls, ...turn.checks, ...cutShort];
     await tx.chatMessage.createMany({
       data: [
@@ -535,8 +541,9 @@ export function createChatService(
     await lock.release();
     if (last?.event === "snapshot") await sandboxes.push(projectId);
     if (used && sum(used) > 0) {
-      const { wasCutShort } = turn;
-      await events.send({ event: "usage", data: { tokens: sum(used), ...(wasCutShort && { wasCutShort }) } });
+      const { wasCutShort, isOutOfTokens } = turn;
+      const cut = { ...(wasCutShort && { wasCutShort }), ...(isOutOfTokens && { isOutOfTokens }) };
+      await events.send({ event: "usage", data: { tokens: sum(used), ...cut } });
     }
     if (last) await events.send(last);
     events.end();

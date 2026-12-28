@@ -1,5 +1,6 @@
 import { DomainError, type FileEntry, type Snapshot, type SnapshotSource } from "@forge/shared";
 import type { Prisma, ProjectSnapshot } from "../../generated/prisma/client.ts";
+import { requireFits } from "../files/limits.ts";
 import { lockProject } from "../projects/lock.ts";
 
 export interface NewSnapshot {
@@ -55,6 +56,7 @@ export async function commitSnapshot(
   { projectId, baseSnapshotId, files, ...details }: NewSnapshot,
 ): Promise<Snapshot> {
   requireValidTree(files);
+  requireFits(files);
   const { headSnapshotId } = await lockProject(tx, projectId);
   if (headSnapshotId !== baseSnapshotId) throw staleSnapshot();
 

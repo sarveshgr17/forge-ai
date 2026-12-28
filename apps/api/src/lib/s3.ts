@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  ListObjectsV2Command,
   NoSuchKey,
   PutObjectCommand,
   S3Client,
@@ -33,6 +35,10 @@ export interface BlobStore {
   get: (sha256: string) => Promise<Buffer>;
   /** A URL that can read this one blob, and nothing else, until it expires. */
   presignGet: (sha256: string, expiresInSeconds: number) => Promise<string>;
+  /** Everything that was first stored before a time, in batches. */
+  listBefore: (time: Date) => AsyncIterable<string[]>;
+  /** Only for modules/files/cleanup.ts, which makes sure that nothing needs it. */
+  delete: (sha256: string) => Promise<void>;
   /** Rejects unless the bucket is reachable. */
   check: () => Promise<void>;
   close: () => void;
@@ -48,7 +54,11 @@ const statusOf = (error: unknown) =>
 const unavailable = (cause: unknown) =>
   new DomainError("SERVICE_UNAVAILABLE", "File storage is unavailable. Try again.", { cause });
 
-export function createBlobStore(config: S3Config): BlobStore {
+/** `beforePut` runs before a blob is stored, also if it turns out to be there already. */
+export function createBlobStore(
+  config: S3Config,
+  beforePut: (sha256: string) => Promise<void> = () => Promise.resolve(),
+): BlobStore {
   const { bucket, endpoint, region, accessKeyId, secretAccessKey } = config;
   const client = new S3Client({
     endpoint,
@@ -88,6 +98,7 @@ export function createBlobStore(config: S3Config): BlobStore {
     async put(content) {
       const body = Buffer.from(content);
       const sha256 = hashOf(body);
+      await beforePut(sha256);
       return { sha256, sizeBytes: body.length, created: await putIfAbsent(sha256, body) };
     },
 
@@ -109,6 +120,24 @@ export function createBlobStore(config: S3Config): BlobStore {
 
     presignGet: (sha256, expiresIn) =>
       getSignedUrl(client, new GetObjectCommand(objectOf(sha256)), { expiresIn }),
+
+    async *listBefore(time) {
+      let token: string | undefined;
+      do {
+        const page = await client.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: "blobs/", ContinuationToken: token }),
+        );
+        yield (page.Contents ?? []).flatMap(({ Key = "", LastModified }) => {
+          const sha256 = Key.slice("blobs/".length);
+          return /^[0-9a-f]{64}$/.test(sha256) && LastModified && LastModified < time ? [sha256] : [];
+        });
+        token = page.NextContinuationToken;
+      } while (token !== undefined);
+    },
+
+    async delete(sha256) {
+      await client.send(new DeleteObjectCommand(objectOf(sha256)));
+    },
 
     async check() {
       await client.send(new HeadBucketCommand({ Bucket: bucket }));

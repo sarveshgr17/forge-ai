@@ -19,7 +19,7 @@ export type ChatRole = z.infer<typeof chatRoleSchema>;
 export const turnStatusSchema = z.enum(["COMPLETED", "ABORTED", "FAILED"]);
 export type TurnStatus = z.infer<typeof turnStatusSchema>;
 
-export const aiToolNameSchema = z.enum(["read_files", "write_file", "delete_file", "list_files"]);
+export const aiToolNameSchema = z.enum(["read_files", "write_file", "edit_file", "delete_file", "list_files", "enable_backend"]);
 export type AiToolName = z.infer<typeof aiToolNameSchema>;
 
 /** How often the model may be called within a turn. */
@@ -62,12 +62,14 @@ export const chatMessageSchema = z.object({
   snapshotVersion: snapshotVersionSchema.nullable().optional(),
   /** Of the assistant only. */
   toolCalls: z.array(chatToolCallSchema).optional(),
-  /** These four are of the whole turn, and also with the assistant only. */
+  /** These five are of the whole turn, and also with the assistant only. */
   isThink: z.boolean().optional(),
   tokens: z.int().nonnegative().optional(),
   checks: z.array(chatCheckSchema).optional(),
-  /** It thought, and reached its token or time limit. For the step limit see `ranOutOfSteps`. */
+  /** It had to stop early. For the step limit see `ranOutOfSteps`. */
   wasCutShort: z.boolean().optional(),
+  /** That was because its author had no tokens left for the day. */
+  isOutOfTokens: z.boolean().optional(),
   createdAt: z.iso.datetime(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;

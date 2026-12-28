@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { createDeployer } from "../src/deploy.ts";
 import { SandboxError, type SandboxSpec } from "../src/providers/types.ts";
 import { createWorld } from "./fakes.ts";
+import { text } from "./provider-contract.ts";
 
 const jobFor = (spec: SandboxSpec): DeployJob => ({
   ...spec,
@@ -99,4 +100,53 @@ it("does not touch a sandbox that is ready, if the job runs again", async () => 
   await deps.provider.create(spec);
   await createDeployer(deps)(jobFor(spec));
   expect(fakeProvider.existing.size).toBe(1);
+});
+
+/** A session that was ready, and is to be deployed again. */
+async function startReused() {
+  const world = createWorld();
+  const spec = world.fakeApi.addSession();
+  await world.deps.provider.create(spec);
+  world.fakeProvider.calls.length = 0;
+  const target = `http://${spec.sessionId}:5173`;
+  await world.routes.set(spec.slug, { sessionId: spec.sessionId, target }, new Date(Date.now() + 60_000));
+  const run = () => createDeployer(world.deps)({ ...jobFor(spec), reuse: true });
+  return { ...world, spec, run };
+}
+
+it("deploys again in the sandbox that is there, with what changed", async () => {
+  const { fakeApi, fakeProvider, routes, spec, run } = await startReused();
+  fakeApi.pending.push({ snapshotId: "v2", changes: { files: [text("src/App.tsx", "x")], deleted: [] } });
+  await run();
+  expect(fakeProvider.calls).toEqual(["sync", "stop", "start", "waitUntilReady"]);
+  expect(fakeApi.calls).toEqual(["SYNCING", "READY"]);
+  expect(fakeApi.sessionOf(spec.sessionId)).toMatchObject({ status: "READY", synced: "v2" });
+  expect(await routes.get(spec.slug)).toBeDefined();
+});
+
+it.each(["sync", "stop", "waitUntilReady"])("makes a new sandbox if %s fails in the old one", async (step) => {
+  const { fakeApi, fakeProvider, spec, run } = await startReused();
+  fakeApi.pending.push({ snapshotId: "v2", changes: { files: [text("a", "x")], deleted: [] } });
+  fakeProvider.failAt(step);
+  fakeProvider.onStep("destroy", () => { fakeProvider.recover(); });
+  await run();
+  expect(fakeProvider.calls.slice(-6)).toEqual([
+    "destroy", "create", "sync", "install", "start", "waitUntilReady",
+  ]);
+  expect(fakeApi.sessionOf(spec.sessionId).status).toBe("READY");
+});
+
+it("makes a new sandbox if the old one has no route any more", async () => {
+  const { fakeProvider, routes, spec, run } = await startReused();
+  await routes.delete(spec.slug, spec.sessionId);
+  await run();
+  expect(fakeProvider.calls).toContain("create");
+});
+
+it("cleans up when the user stops the preview during a restart", async () => {
+  const { fakeApi, fakeProvider, routes, spec, run } = await startReused();
+  fakeProvider.onStep("start", () => { fakeApi.stop(spec.sessionId); });
+  await run();
+  expect(fakeProvider.existing.size).toBe(0);
+  expect(await routes.get(spec.slug)).toBeUndefined();
 });

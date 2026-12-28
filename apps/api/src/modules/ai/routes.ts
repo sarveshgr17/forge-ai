@@ -20,6 +20,7 @@ export function registerChatRoutes(app: FastifyInstance, model: ChatModel | unde
     async (request, reply) => {
       const { message, think = false } = chatRequestSchema.parse(request.body);
       if (!model) throw new DomainError("SERVICE_UNAVAILABLE", "AI chat is not set up on this server");
+      await app.accounts.requireVerified(request.userId);
 
       const controller = new AbortController();
       reply.raw.once("close", () => {

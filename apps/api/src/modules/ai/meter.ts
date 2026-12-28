@@ -5,12 +5,9 @@ import type { ChatTools } from "./tools.ts";
 /** The most a step may generate, thinking included. Reserved in full before each step. */
 export const MAX_OUTPUT_TOKENS = 32_768;
 
-/** The most that a turn that thinks may use, with everything that its next step could need. */
-export const MAX_THINK_TOKENS = 300_000;
-
 const BYTES_PER_TOKEN = 3; // code is nearer 4, so estimates err on the high side
 /** What the tool definitions add to every prompt. */
-const TOOLS_TOKENS = 500;
+const TOOLS_TOKENS = 1000;
 
 export function estimateTokens(text: string): number {
   return Math.ceil(Buffer.byteLength(text) / BYTES_PER_TOKEN);

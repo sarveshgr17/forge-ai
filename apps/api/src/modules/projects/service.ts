@@ -8,10 +8,14 @@ import {
 import type { Project as ProjectRow } from "../../generated/prisma/client.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
 import type { BlobStore } from "../../lib/s3.ts";
+import { lockUser, QUEUEING } from "../billing/quota.ts";
 import { commitSnapshot } from "../snapshots/commit.ts";
 import { lockProject } from "./lock.ts";
 import type { Sandboxes } from "./sandboxes.ts";
 import type { TemplateFile } from "./template.ts";
+
+/** That a user owns (D101). Being a member of others' does not count. */
+export const MAX_PROJECTS = 100;
 
 function toProject(row: ProjectRow, role: ProjectRole): Project {
   const { id, name, headSnapshotId, createdAt, updatedAt } = row;
@@ -39,6 +43,11 @@ export async function createProject(
     }),
   );
   return prisma.$transaction(async (tx) => {
+    await lockUser(tx, userId); // or two at once could both be the last
+    const owned = await tx.projectMember.count({ where: { userId, role: "OWNER" } });
+    if (owned >= MAX_PROJECTS) {
+      throw new DomainError("LIMIT_REACHED", `You can own ${String(MAX_PROJECTS)} projects at most. Delete one first.`);
+    }
     // Not `create`: `id` is also part of the relation to the head, and without a head Prisma
     // 7.10 then inserts a null `id` instead of its default.
     const [project] = await tx.project.createManyAndReturn({ data: [{ name }] });
@@ -53,7 +62,7 @@ export async function createProject(
       files,
     });
     return toProject(await tx.project.findUniqueOrThrow({ where: { id } }), "OWNER");
-  });
+  }, QUEUEING);
 }
 
 /** The caller's projects, most recently changed first. */

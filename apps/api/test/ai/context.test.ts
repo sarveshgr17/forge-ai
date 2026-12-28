@@ -31,7 +31,7 @@ describe("what the model is sent", () => {
     ]);
   });
 
-  it("includes the current file tree, and the four tools", async () => {
+  it("includes the current file tree, and the tools", async () => {
     const model = scriptedModel(callTools([write("src/fresh.ts", "x")]), reply(), reply());
     const { ada, project } = await startWorkspace(model);
     await chat(ada, project.id);
@@ -40,7 +40,7 @@ describe("what the model is sent", () => {
     await chat(ada, project.id);
     expect(instructions(model.doStreamCalls[2])).toContain("src/fresh.ts");
     expect(model.doStreamCalls[0]?.tools?.map((tool) => tool.name).sort()).toEqual([
-      "delete_file", "list_files", "read_files", "write_file",
+      "delete_file", "edit_file", "enable_backend", "list_files", "read_files", "write_file",
     ]);
     expect(model.doStreamCalls[0]?.maxOutputTokens).toBeGreaterThan(0);
   });

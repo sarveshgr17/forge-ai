@@ -1,5 +1,6 @@
 import { DomainError, type FileEntry } from "@forge/shared";
 import type { BlobStore } from "../../lib/s3.ts";
+import { requireFits } from "../files/limits.ts";
 
 /** A turn's view of the project: the files it started from, plus its own changes in memory. */
 export interface Changeset {
@@ -54,6 +55,8 @@ export function createChangeset(base: FileEntry[], blobs: BlobStore): Changeset 
 
     write(path, content) {
       requirePlace(path);
+      const others = paths().filter((other) => other !== path).map((other) => ({ path: other, sizeBytes: sizeOf(other) ?? 0 }));
+      requireFits([...others, { path, sizeBytes: Buffer.byteLength(content) }]);
       staged.set(path, content);
     },
 

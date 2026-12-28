@@ -11,6 +11,7 @@ Each mitigation names the code, the decision (`D…` in [DECISIONS.md](DECISIONS
 | Control | `apps/web` (Nginx), `apps/api`, Postgres, Redis, object storage | Trusted. Holds every secret |
 | Execution | `apps/runner` | Trusted code, with as few rights as possible |
 | Execution | `apps/preview-proxy` | Trusted code that faces both the internet and sandboxes |
+| Execution | Published apps | **Hostile** pages, which only run in the browsers of visitors |
 | Execution | Sandboxes | **Hostile.** Assume that an attacker controls every process in them |
 
 **What we protect:** projects and conversations, accounts and sessions, signing keys and service tokens, the token budget (money), and the machines.
@@ -41,8 +42,9 @@ flowchart LR
   end
   browser -- "B1: JWT, refresh cookie" --> nginx
   browser -- "B2: ticket, then cookie" --> proxy
+  visitor([Visitor of a published app]) -- "B7: nothing, or the app's own session" --> proxy
   runner -- "B3: runner token" --> internal
-  proxy -- "B3: proxy token, one route" --> internal
+  proxy -- "B3: proxy token, its own routes" --> internal
   runner --- redis
   proxy --- redis
   runner -- "B4: Docker or Kubernetes API" --> sandbox
@@ -62,6 +64,8 @@ flowchart LR
 | Another site uses the cookies (CSRF) | `SameSite=Lax`, and writes from a foreign `Origin` are refused (D24, `plugins/origin-check.ts`) | `e2e/security.e2e.ts` |
 | Guessing passwords, or which accounts exist | Argon2id, 10 tries a minute per address, and the same answer and work for an unknown email (`auth/password.ts`) | `auth/login.test.ts`, `auth/rate-limit.test.ts` |
 | Forged address in `X-Forwarded-For` | It is believed only from private addresses, and Nginx appends what it sees (D82) | `auth/rate-limit.test.ts`, `tests/infra/web-image.test.ts` |
+| Taking an account with a link from an email | 32 random bytes, stored as a hash, for one purpose, once, for an hour (a day to confirm an address). A new password ends all sessions (D104) | `auth/account.test.ts`, `e2e/publish.e2e.ts` |
+| Taking an account from a browser that is left open | A new address, a new password and deletion ask for the password (D104) | `auth/account.test.ts` |
 | Forged Stripe webhook | The signature is checked on the raw bytes. An event only says which customer to look up (D12, D58) | `billing/stripe-webhook.test.ts` |
 
 ### Tampering
@@ -117,6 +121,9 @@ There is no audit log of sign-ins, role changes or deletions: see [R9](#residual
 |---|---|---|
 | Opening someone else's preview | The slug is random (24 characters) and not enough. A ticket needs `VIEWER`, works once within 60 seconds and for one slug; the cookie is for one slug (D10, D52) | `e2e/tenant-isolation.e2e.ts`, `preview-proxy/test/ticket.test.ts` |
 | Passing a ticket off as a cookie, or the reverse | They have different audiences (D52) | `e2e/tenant-isolation.e2e.ts` |
+| Somebody in one app poses as a user of another app, or of its preview | A session is looked up together with the project and environment, which come from the address (D108) | `apps/api/test/app-data.test.ts`, `e2e/publish.e2e.ts` |
+| Another site uses the session of an app's user | A foreign `Origin` gets 403, and the cookie is `HttpOnly` (D108) | `preview-proxy/test/apps.test.ts` |
+| Guessing the passwords of an app's users | Argon2id, 10 tries a minute per address and 60 per app, and the same answer for an unknown one | `apps/api/test/app-data.test.ts` |
 | A sandbox poses as the runner | It has no token, and no route to the internal API (D6, D8) | `e2e/security.e2e.ts` |
 
 ### Tampering
@@ -140,6 +147,8 @@ Each sandbox has a session row with who deployed it, which snapshot, and how it 
 | Cloud metadata, private networks, our services | Docker: an internal network for each sandbox, without a gateway, so there is no route (D8, D46). Kubernetes: a default-deny `NetworkPolicy` that also blocks reserved ranges and IPv6 (D71). The runner fails a deploy if the policy is not enforced (D72) | `e2e/security.e2e.ts`, `docker-egress.test.ts`, `k8s-egress.k8s.ts` |
 | Getting there through the egress proxy | It opens tunnels to `registry.npmjs.org:443` only, and refuses private addresses even for that name (`infra/egress-proxy/squid.conf`) | `e2e/security.e2e.ts` |
 | Reading another sandbox | Each has a network of its own. The preview proxy is on all of them, and asks for a cookie there too (D56) | `docker-egress.test.ts`, `e2e/tenant-isolation.e2e.ts` |
+| Reading data of an app without the right to | Five kinds of access, checked by the API for each request, and never by the app's code (D108). Only owners see the Data tab | `apps/api/test/app-data.test.ts`, `projects/rbac.test.ts` |
+| A build smuggles files out through what it publishes | Only ordinary files with valid paths are taken from the archive, no links (D107) | `runner/test/publish.test.ts` |
 | An app reads the preview cookie, or who is looking | The proxy strips both before it passes a request on | `e2e/tenant-isolation.e2e.ts` |
 | Metrics, which share a network with sandboxes | A token of their own (D77) | `e2e/security.e2e.ts` |
 
@@ -152,6 +161,8 @@ Each sandbox has a session row with who deployed it, which snapshot, and how it 
 | Build checks that never end | The API waits 2 minutes, and the reconciler removes a sandbox whose check nobody waits for (D94) | `deploy/checks.test.ts`, `check.test.ts` |
 | Output of a build or deploy that gives the model orders | It is marked as data. The model can only change files of this project, and the user can roll back. A deploy's output is only sent when a user asks for it, who sees it first (D97) | `ai/think.test.ts` |
 | Output of a deploy that attacks the web app | It is cut to 4,000 characters, stripped of control sequences, and shown as text (D97) | `preview.test.tsx`, `deploy.test.ts` |
+| An app fills the database, or floods it | Limits per app and environment on records, bytes, accounts and requests (D108) | `apps/api/test/app-data.test.ts` |
+| Publishing without end | One build at a time per project and per runner, 10 a minute per user, 25 MB (D107) | `projects/publish.test.ts` |
 | Sandboxes that never end | 30 minutes idle, 4 hours at most (D43). A delayed job ends them, a reconciler catches what it misses (D41), and pods end themselves after 250 minutes (D74) | `e2e/deploy.e2e.ts`, `e2e/journey.e2e.ts`, `reaper.test.ts` |
 | A crash of the runner leaves orphans | Deploys start over, and what no session owns is removed | `e2e/resilience.e2e.ts` |
 
@@ -177,22 +188,25 @@ Known, and accepted for v1.0. "Closes it" is what production needs.
 | **R5** | **Sandboxes can connect to every port of the preview proxy in Docker, `/metrics` included (D77).** Only the token protects it | A long random `METRICS_TOKEN`. On Kubernetes sandboxes have no route to it |
 | **R6** | **The API believes `X-Forwarded-For` from any private address (D82).** Whoever reaches it directly from one can choose the address that limits count | The `NetworkPolicy` that lets only Nginx reach port 3000. It must be enforced, and a load balancer must append to the header |
 | **R7** | **Access tokens cannot be revoked.** Signing out, or a reused refresh token, ends the session, but an access token works until it expires, for 15 minutes at most. Changes of membership are in force at once | Accepted. A list of revoked tokens in Redis would close it |
-| **R8** | **A removed member can keep an open preview for up to an hour (D53)** | Accepted. Deploying again gives the preview a new slug |
+| **R8** | **A removed member can keep an open preview for up to an hour (D53)**, also if the app is deployed again, as its address stays (D103) | Accepted. Stopping the preview ends it |
 | **R9** | **There is no audit log** of sign-ins, role changes and deletions beyond the service logs | Ship logs to storage that the services cannot change |
 | **R10** | **Redis is shared by the API, the runner and the preview proxy, and Compose gives it no password.** Whoever takes over one of them can change preview routes, jobs and limits. That gives no access to Postgres or storage | A Redis user with an ACL for each service, and TLS |
 | **R11** | **The control plane's own way out is not limited on Kubernetes.** The policies of the namespace `forge` are for incoming traffic only | Egress policies for the API, runner and preview proxy |
-| **R12** | **Emails are not verified, and sign-ups are limited per address only.** Someone with many addresses gets many daily budgets | Verify emails, and set a budget for the whole service at the AI provider |
+| **R12** | **Whoever has many email addresses gets many daily budgets.** Addresses are confirmed (D104), but free ones are easy to get | Set a budget for the whole service at the AI provider |
 | **R13** | **Owners can learn whether an email has an account** by adding it, 10 times a minute | Invitations that look the same either way |
+| **R14** | **Anybody can publish a page that imitates another site.** Nobody checks what is published (D107) | A way to report apps and take them offline, and a domain for them that is not ours |
+| **R15** | **The model chooses who may use an app's data (D108).** If it picks `team` where `private` was meant, every signed-in visitor reads it | Accepted. The Data tab says in words who sees each collection |
 
 ## Before production
 
 1. Kubernetes only, with `runsc` on the sandbox nodes and a network plugin that enforces policies. Run `pnpm test:k8s` against such a cluster (R1).
-2. A separate registrable domain for previews, on the Public Suffix List (R2).
+2. A separate registrable domain for previews, and another for published apps, both on the Public Suffix List (R2).
 3. The egress proxy in the cluster (R3), and `podPidsLimit` on the nodes (R4).
 4. TLS in front of Nginx and the preview proxy. The manifests have no Ingress.
 5. Random values of your own for every secret. Those in `docker-compose.yml` are public. Keep `JWT_PRIVATE_KEY` in a secret manager.
 6. Only Nginx reaches the API, and only the preview proxy reaches sandboxes (R6).
-7. Redis with ACLs and TLS (R10), egress policies for the control plane (R11).
+7. A real email service in `SMTP_URL`, with SPF, DKIM and DMARC for the domain of `EMAIL_FROM`, instead of Mailpit (D104).
+8. Redis with ACLs and TLS (R10), egress policies for the control plane (R11).
 
 ## Running the proofs
 
