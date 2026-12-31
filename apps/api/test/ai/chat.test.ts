@@ -1,6 +1,7 @@
 import type { ChatEvent } from "@forge/shared";
-import { describe, expect, it } from "vitest";
-import { createActor, errorCode, headOf, startApp, uniqueContent } from "../helpers.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { buildApp } from "../../src/app.ts";
+import { createActor, createProject, errorCode, headOf, startApp, testConfig, uniqueContent } from "../helpers.ts";
 import { chat, chatUrl, readContent, recordOf, startWorkspace } from "./helpers.ts";
 import { callTools, finish, reply, scriptedModel, text, toolCall, write } from "./model.ts";
 
@@ -189,4 +190,15 @@ it("without an API key, chat is unavailable but the rest works", async () => {
   const response = await ada.send("POST", chatUrl(id), { message: "Hi" });
   expect(response.statusCode).toBe(503);
   expect(errorCode(response)).toBe("SERVICE_UNAVAILABLE");
+});
+
+it("checks email verification before model availability", async () => {
+  const app = await buildApp(testConfig, { mailer: { send: () => Promise.resolve(), close: () => undefined } });
+  onTestFinished(() => app.close());
+  await app.ready();
+  const ada = await createActor(app);
+  const project = await createProject(ada);
+  const response = await ada.send("POST", chatUrl(project.id), { message: "Hi" });
+  expect(response.statusCode).toBe(403);
+  expect(errorCode(response)).toBe("EMAIL_NOT_VERIFIED");
 });
