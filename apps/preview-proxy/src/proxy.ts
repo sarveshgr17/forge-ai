@@ -8,7 +8,7 @@ import {
   type ServerResponse,
   STATUS_CODES,
 } from "node:http";
-import { type Duplex, pipeline } from "node:stream";
+import { type Duplex, pipeline, Transform } from "node:stream";
 import type { Cookies } from "./cookie.ts";
 
 /** Until the app has sent the head of its answer. What follows may take any time. */
@@ -114,7 +114,9 @@ export function createForwarder(cookies: Cookies): Forwarder {
       const abort = () => { outgoing.destroy(); };
       socket.once("close", abort);
 
+      let replied = false;
       const writeHead = (answer: IncomingMessage, headers: OutgoingHttpHeaders) => {
+        replied = true;
         const status = answer.statusCode ?? 502;
         const lines = Object.entries(headers).flatMap(([name, value]) =>
           [value ?? []].flat().map((one) => `${name}: ${String(one)}\r\n`),
@@ -124,24 +126,43 @@ export function createForwarder(cookies: Cookies): Forwarder {
       };
 
       outgoing.on("error", (error) => {
-        if (!socket.destroyed) to.onUnreachable(error);
+        if (replied) {
+          if (!socket.destroyed) socket.destroy();
+        } else if (!socket.destroyed) {
+          to.onUnreachable(error);
+        }
       });
       outgoing.on("response", (answer) => {
+        if (replied || socket.destroyed) {
+          answer.destroy();
+          return;
+        }
         writeHead(answer, { ...toBrowser(answer.headers, to), connection: "close" });
         pipeline(answer, socket, () => undefined);
       });
       outgoing.on("upgrade", (answer, upstream, upstreamHead) => {
         socket.off("close", abort);
+        if (replied || socket.destroyed) {
+          upstream.destroy();
+          return;
+        }
         const headers = toBrowser(answer.headers, to);
         writeHead(answer, { ...headers, connection: "Upgrade", upgrade: "websocket" });
         if (upstreamHead.length > 0) socket.write(upstreamHead);
         if (to.head.length > 0) upstream.write(to.head);
-        socket.on("data", to.onData);
-        // In both directions, and when one side goes, so does the other.
-        pipeline(socket, upstream, socket, () => {
+        const done = () => {
           socket.destroy();
           upstream.destroy();
+        };
+        const trackActivity = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            to.onData();
+            callback(null, chunk);
+          },
         });
+        // Two chained pipelines preserve backpressure instead of forcing flowing mode with socket.on("data").
+        pipeline(socket, trackActivity, upstream, done);
+        pipeline(upstream, socket, done);
       });
       outgoing.end();
     },

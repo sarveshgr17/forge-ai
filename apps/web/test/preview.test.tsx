@@ -195,3 +195,15 @@ it("does not offer the AI a failure that is not the app's", async () => {
   await screen.findByText("The connection to npm was lost.");
   expect(screen.queryByRole("button", { name: "Fix with AI" })).toBeNull();
 });
+
+it.each([window.location.origin, "ftp://preview.example.com"])("refuses to frame an unsafe preview at %s", async (origin) => {
+  const server = new FakeServer();
+  server.hasPreview = true;
+  server.on.set("POST /preview-ticket", () =>
+    Response.json({ url: `${origin}/__forge/open?ticket=abc`, expiresAt: "2026-12-25T12:00:00.000Z" }),
+  );
+  const { user } = await openProject(server, server.addProject());
+  await user.click(screen.getByRole("tab", { name: "Preview" }));
+  await screen.findByText("The preview address is not safe to open.");
+  expect(screen.queryByTitle("Preview")).toBeNull();
+});

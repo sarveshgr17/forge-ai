@@ -1,8 +1,22 @@
 # Forge.ai
 
+[![CI](https://github.com/sarveshgr17/forge-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sarveshgr17/forge-ai/actions/workflows/ci.yml)
+
+[Demo](#demo) · [Architecture](#architecture) · [Engineering highlights](#engineering-highlights) · [Quick start](#quick-start) · [Tests](#tests) · [Load test](#load-test) · [Known limitations](#known-limitations--trade-offs) · [Documentation](#documentation)
+
 Describe a web app, watch an AI write it file by file, edit the code yourself, go back to any version, run it in an isolated live preview, and publish it for everybody. Forge.ai is multi-tenant: it runs code that strangers and a language model wrote, next to other people's projects.
 
-It is a TypeScript monorepo with two runtime boundaries. The **control plane** holds the data and every secret. The **execution plane** runs untrusted code and holds none of them.
+It is a TypeScript monorepo with two runtime boundaries. The **control plane** holds the database and master storage credentials. In the **execution plane**, the runner and preview proxy use scoped service tokens, Redis access and credentials for their roles. Untrusted sandboxes receive project files without master credentials, service tokens or presigned URLs.
+
+## Demo
+
+<!-- Paste GitHub-hosted .mp4 URL on its own line below -->
+> **3-minute walkthrough video coming soon** — _replace this line with the GitHub asset URL._
+
+- `0:00` — Verified signup and project creation
+- `0:30` — AI streaming, file-by-file edits, and atomic snapshot commit
+- `1:55` — Isolated live preview launch and manual edit sync
+- `2:30` — One-click snapshot restore and security boundaries
 
 ## Architecture
 
@@ -44,6 +58,12 @@ flowchart TB
   sandbox --> npm
 ```
 
+> **Why two boundaries?**
+>
+> - Auth, Projects, Snapshots, AI and Billing share one Fastify/Postgres modular monolith. Shared ACID transactions and row locks keep snapshot commits and billing reservations consistent.
+> - The modules call each other in-process, avoiding Kafka and the overhead of separate CRUD microservices.
+> - `apps/runner` runs untrusted user and AI code in isolated containers or pods. `apps/preview-proxy` controls inbound preview traffic across the sandbox network boundary.
+
 | Path | What it is |
 |---|---|
 | `apps/api` | Auth, projects, files, snapshots, AI, billing. Fastify 5, Prisma 7 |
@@ -51,6 +71,7 @@ flowchart TB
 | `apps/runner` | Creates, fills and removes sandboxes. Has no database or storage credentials |
 | `apps/preview-proxy` | The only way into a sandbox. Also serves published apps |
 | `packages/shared` | Zod schemas, typed SSE events and error codes, for both ends |
+| `packages/telemetry` | OpenTelemetry tracing and Prometheus metrics helpers |
 | `infra`, `k6`, `e2e` | Kubernetes manifests, observability, load test, end-to-end tests |
 
 ## Engineering highlights
@@ -65,7 +86,7 @@ flowchart TB
 - **A backend for generated apps.** Accounts and collections with five tested kinds of access, on the app's own origin. Preview and published app keep separate data.
 - **Observability.** OpenTelemetry traces from the request through the queue to the runner, Prometheus metrics without user or project IDs, a Grafana dashboard and alerts.
 
-The reasons, and what each choice costs, are in [108 short decision records](docs/DECISIONS.md).
+The reasons, and what each choice costs, are in [the decision records](docs/DECISIONS.md).
 
 ## Quick start
 
@@ -93,6 +114,12 @@ docker compose --profile obs up -d --build --wait
 
 You need Node 24, pnpm 10 and the running stack. The tests use real Postgres, Redis, S3 and Docker, and fail if these are missing. No test calls Google or Stripe.
 
+| Command | Suite |
+|---|---|
+| `pnpm test` | 1,253 unit and integration tests across 105 files (real Postgres, Redis, S3 and Docker) |
+| `pnpm test:e2e` | 45 full-stack E2E tests across 8 files (Playwright, tenant and sandbox attacks, and killed processes) |
+| `pnpm test:k8s` | Kubernetes provider and policy suite (gVisor, PSA `restricted` and NetworkPolicy). Requires local k3s with `runsc`. |
+
 ```bash
 pnpm install
 cp .env.example .env              # if you have none
@@ -109,18 +136,19 @@ Run the suites one after another. Together they need more memory than a laptop h
 
 ## Load test
 
-k6 sends reads, edits and AI turns through Nginx, at fixed arrival rates, to one API process. **The model is a stand-in**, `scripts/fake-gemini.ts`, which takes 150 ms for each of a turn's two steps. The chat numbers therefore show what the platform adds, not how long Gemini takes.
+k6 sends reads, edits and AI turns through Nginx to one API process. Reads ramp up over 15 seconds. Edits and chats run at fixed arrival rates. The benchmark override disables email verification and points the API at `scripts/fake-gemini.ts`, which waits 150 ms for each of two model steps. Chat latency includes those delays.
 
-Measured on an Intel i5-13500H under WSL2 with 7.6 GB of RAM, with k6 on the same machine and `DATABASE_POOL_SIZE=30`:
+**The 2027-01-01 run missed the latency and dropped-iteration thresholds** (k6 exit 99). On an Intel i5-13500H under WSL2 with 7.6 GB of RAM, k6 on the same machine, observability enabled and `DATABASE_POOL_SIZE=30`, k6 measured **111.5 requests/s** across 6,537 HTTP requests. It dropped 224 scheduled iterations.
 
-| | p95 | p99 |
-|---|---|---|
-| Reads | 58 ms | 93 ms |
-| Edits, each a new snapshot | 144 ms | 221 ms |
-| Chat, until the stream starts | 105 ms | 120 ms |
-| Chat, the full turn | 673 ms | 714 ms |
+| Request | p95 | p99 |
+|---|---:|---:|
+| All HTTP requests | 594.71 ms | 9.73 s |
+| Reads | 526.3 ms | 9.73 s |
+| Edit attempts | 467.36 ms | 7.17 s |
+| Chat, until the stream starts | 6.2 s | 9.07 s |
+| Chat, full request | 8.59 s | 10.53 s |
 
-The average was 136 requests a second with 0% errors. One API process is saturated at about 250 to 300.
+Of 233 edit attempts, **227 committed**, 5 returned HTTP 409 (**2.14% conflict rate**) and 1 returned HTTP 500. All six count toward the **0.09% HTTP error rate** (6/6,537). Separately, 45 of 46 chat requests passed the saved-snapshot check.
 
 ```bash
 docker compose -f docker-compose.yml -f k6/compose.yml --profile obs up -d --build --wait
@@ -130,17 +158,20 @@ docker compose up -d --wait       # back to the usual API
 
 ## Security
 
-The [threat model](docs/THREAT_MODEL.md) goes through both planes with STRIDE. It names the test behind each mitigation, and lists what is not solved. Two things to know first:
+CI runs a digest-pinned Trivy scan on the API, migration, runner, preview proxy and web images. It fails on HIGH or CRITICAL secret findings and vulnerabilities with available fixes.
+
+## Known Limitations / Trade-offs
+
+The [threat model](docs/THREAT_MODEL.md#residual-risks) covers the remaining risks and production requirements.
 
 - Docker sandboxes share the host's kernel. They are for local work and CI. Production needs the Kubernetes provider.
-- The manifests in `infra/k8s` have placeholder host names and no Ingress or TLS. The threat model lists what production needs.
-
-Trivy finds no HIGH or CRITICAL vulnerability that has a fix in any of the five images. CI scans them again on each push.
+- The manifests in `infra/k8s` have placeholder host names and no Ingress or TLS. Kubernetes sandboxes can reach public IPv4 endpoints over HTTPS.
+- A removed member can keep an open preview until its cookie expires, up to one hour.
 
 ## Documentation
 
 - [SPEC.md](docs/SPEC.md): what it does
-- [PLAN.md](docs/PLAN.md): the ten milestones
+- [PLAN.md](docs/PLAN.md): historical M1–M10 plan
 - [SCHEMA.md](docs/SCHEMA.md): tables, constraints and locks
 - [DECISIONS.md](docs/DECISIONS.md): why it is built this way
 - [THREAT_MODEL.md](docs/THREAT_MODEL.md): what can go wrong

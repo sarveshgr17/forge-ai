@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCookies } from "../src/cookie.ts";
+import { createAppCookie, createCookies } from "../src/cookie.ts";
 import { env, originOf, signTicket, startProxy } from "./helpers.ts";
 
 const attributesOf = (cookie = "") => cookie.split("; ").slice(1).sort();
@@ -81,5 +81,12 @@ describe("createCookies", () => {
     expect(strip("forge_preview")).toBeUndefined();
     expect(strip(undefined)).toBeUndefined();
     expect(strip("my_forge_preview=1; forge_preview2=2")).toBe("my_forge_preview=1; forge_preview2=2");
+  });
+
+  it("parses app cookies with whitespace and skips empty or malformed pairs", () => {
+    const appCookie = createAppCookie({ baseUrl: "http://apps.localhost:3002", isFramed: false });
+    expect(appCookie.read("forge_app =tok")).toBe("tok");
+    expect(appCookie.read("forge_app; forge_app= ; forge_app=real")).toBe("real");
+    expect(appCookie.readAll("forge_app=one; other=x; forge_app = two")).toEqual(["one", "two"]);
   });
 });

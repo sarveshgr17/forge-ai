@@ -4,7 +4,7 @@ import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { services } from "../tests/infra/config.ts";
-import { getFrom, resourcesOf, routeOf, serviceContainer, signUp } from "./stack.ts";
+import { getFrom, resourcesOf, routeOf, serviceContainer, signUpVerified } from "./stack.ts";
 
 const redis = new Redis(services.redisUrl, { maxRetriesPerRequest: null });
 const db = new pg.Client({ connectionString: services.databaseUrl });
@@ -29,7 +29,7 @@ const sessionOf = async (jobId: string) => {
 };
 
 /** Deploys the starter template and returns where it runs. */
-async function deployStarter(user: Awaited<ReturnType<typeof signUp>>) {
+async function deployStarter(user: Awaited<ReturnType<typeof signUpVerified>>) {
   const project = await user.createProject();
   const { jobId, events } = await user.deploy(project.id);
   const last = events.at(-1);
@@ -41,7 +41,7 @@ async function deployStarter(user: Awaited<ReturnType<typeof signUp>>) {
 }
 
 it("deploys the starter template, serves it, pushes an edit, and reaps it when it expires", async () => {
-  const user = await signUp();
+  const user = await signUpVerified();
   const { project, jobId, events, slug, sessionId, target } = await deployStarter(user);
   expect(events.map(({ event }) => event)).toEqual([
     "queued", "provisioning", "syncing", "installing", "ready",
@@ -74,7 +74,7 @@ it("deploys the starter template, serves it, pushes an edit, and reaps it when i
 });
 
 it("a deploy that fails says why, and leaves nothing behind", async () => {
-  const user = await signUp();
+  const user = await signUpVerified();
   const project = await user.createProject();
   const manifest = JSON.stringify({ name: "x", scripts: { postinstall: "echo the-reason; exit 1" } });
   await user.saveFile(project.id, "package.json", manifest);
@@ -88,7 +88,7 @@ it("a deploy that fails says why, and leaves nothing behind", async () => {
 });
 
 it("deleting a project removes its sandbox and its route", async () => {
-  const user = await signUp();
+  const user = await signUpVerified();
   const { project, sessionId, slug } = await deployStarter(user);
   expect(await resourcesOf(sessionId)).not.toEqual([]);
   expect((await user.call("DELETE", `/api/projects/${project.id}`)).status).toBe(204);

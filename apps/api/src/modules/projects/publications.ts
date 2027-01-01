@@ -9,6 +9,7 @@ import {
   type PublishState,
 } from "@forge/shared";
 import type { FastifyBaseLogger } from "fastify";
+import type { Redis } from "ioredis";
 import type { Prisma } from "../../generated/prisma/client.ts";
 import type { Jobs } from "../../lib/jobs.ts";
 import type { PrismaClient } from "../../lib/prisma.ts";
@@ -20,6 +21,8 @@ import { createSlug, withUrls } from "./sandboxes.ts";
 
 /** Longer than any build takes, so whatever is still open has lost its runner. */
 const TIMEOUT_MS = 10 * 60_000;
+const STARTED_TTL_S = (2 * TIMEOUT_MS) / 1000;
+const startedKey = (id: string) => `forge:publish-started:${id}`;
 
 const FAILED = "The app could not be published. Try again.";
 
@@ -68,15 +71,45 @@ export function createSiteName(name: string): string {
 export function createPublications(
   {
     prisma,
+    redis,
     blobs,
     jobs,
     signals,
     log,
-  }: { prisma: PrismaClient; blobs: BlobStore; jobs: Jobs; signals: Signals; log: FastifyBaseLogger },
+  }: { prisma: PrismaClient; redis: Redis; blobs: BlobStore; jobs: Jobs; signals: Signals; log: FastifyBaseLogger },
   { sitesUrl }: { sitesUrl: string },
 ): Publications {
   const topicOf = (projectId: string) => `publish:${projectId}`;
   const notFound = () => new DomainError("NOT_FOUND", "Publication not found");
+
+  async function startedAtOf(ids: string[]): Promise<Map<string, number>> {
+    const result = new Map<string, number>();
+    if (ids.length === 0) return result;
+    const values = await redis.mget(ids.map(startedKey));
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const raw = values[i];
+      const parsed = raw ? Number(raw) : Number.NaN;
+      if (id !== undefined && Number.isFinite(parsed) && parsed > 0) result.set(id, parsed);
+    }
+    return result;
+  }
+
+  async function clearStarted(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await redis.del(ids.map(startedKey)).catch((error: unknown) => {
+      log.warn({ err: error, ids }, "Could not delete publish start marker");
+    });
+  }
+
+  async function isLost(publication: { id: string; status: string; createdAt: Date }): Promise<boolean> {
+    const cutoff = Date.now() - TIMEOUT_MS;
+    if (publication.status === "BUILDING") {
+      const started = await startedAtOf([publication.id]);
+      return (started.get(publication.id) ?? publication.createdAt.getTime()) < cutoff;
+    }
+    return publication.createdAt.getTime() < cutoff;
+  }
 
   async function requireOpen(tx: Prisma.TransactionClient, id: string) {
     const publication = await tx.publication.findUnique({ where: { id } });
@@ -89,6 +122,7 @@ export function createPublications(
       where: { id, endedAt: null },
       data: { status: "FAILED", error, endedAt: new Date() },
     });
+    await clearStarted([id]);
     for (const { projectId } of failed) await signals.send(topicOf(projectId));
   }
 
@@ -107,7 +141,7 @@ export function createPublications(
     });
     if (!project) throw new DomainError("NOT_FOUND", "Project not found");
     const { siteName, livePublication: live, publications: [latest] } = project;
-    const isLost = latest?.endedAt === null && latest.createdAt.getTime() < Date.now() - TIMEOUT_MS;
+    const lost = latest?.endedAt === null && (await isLost(latest));
     return {
       live: siteName !== null && live
         ? {
@@ -118,9 +152,9 @@ export function createPublications(
         : null,
       latest: latest
         ? {
-            status: isLost ? "FAILED" : latest.status,
+            status: lost ? "FAILED" : latest.status,
             version: latest.snapshot.version,
-            error: isLost ? FAILED : latest.error,
+            error: lost ? FAILED : latest.error,
           }
         : null,
     };
@@ -131,14 +165,19 @@ export function createPublications(
     state,
 
     async start({ projectId, userId }) {
-      const created = await prisma.$transaction(async (tx) => {
+      const { created, cleared } = await prisma.$transaction(async (tx) => {
         const { headSnapshotId } = await lockProject(tx, projectId);
         if (headSnapshotId === null) throw new Error(`Project ${projectId} has no head snapshot`);
-        await tx.publication.updateMany({
-          where: { projectId, endedAt: null, createdAt: { lt: new Date(Date.now() - TIMEOUT_MS) } },
-          data: { status: "FAILED", error: FAILED, endedAt: new Date() },
-        });
-        if (await tx.publication.findFirst({ where: { projectId, endedAt: null } })) return undefined;
+        const open = await tx.publication.findFirst({ where: { projectId, endedAt: null } });
+        const stale: string[] = [];
+        if (open) {
+          if (!(await isLost(open))) return { created: undefined, cleared: stale };
+          await tx.publication.update({
+            where: { id: open.id },
+            data: { status: "FAILED", error: FAILED, endedAt: new Date() },
+          });
+          stale.push(open.id);
+        }
         const project = await tx.project.findUniqueOrThrow({ where: { id: projectId } });
         if (project.siteName === null) {
           await tx.project.update({
@@ -146,8 +185,12 @@ export function createPublications(
             data: { siteName: createSiteName(project.name) },
           });
         }
-        return tx.publication.create({ data: { projectId, userId, snapshotId: headSnapshotId } });
+        return {
+          created: await tx.publication.create({ data: { projectId, userId, snapshotId: headSnapshotId } }),
+          cleared: stale,
+        };
       });
+      await clearStarted(cleared);
       if (created) {
         try {
           await jobs.publish({ publicationId: created.id, slug: createSlug() });
@@ -160,16 +203,21 @@ export function createPublications(
     },
 
     async stop(projectId) {
-      await prisma.$transaction(async (tx) => {
+      const removed = await prisma.$transaction(async (tx) => {
         await lockProject(tx, projectId);
+        const ids = (await tx.publication.findMany({ where: { projectId }, select: { id: true } })).map(({ id }) => id);
         // The live one goes too, and with it the project's reference to it.
         await tx.publication.deleteMany({ where: { projectId } });
+        return ids;
       });
+      await clearStarted(removed);
       await signals.send(topicOf(projectId));
     },
 
     async files(publicationId) {
       const { projectId, snapshotId } = await requireOpen(prisma, publicationId);
+      // Record the build start once so queued wait time never cuts an active build short.
+      await redis.set(startedKey(publicationId), String(Date.now()), "EX", STARTED_TTL_S, "NX");
       await prisma.publication.updateMany({
         where: { id: publicationId, endedAt: null },
         data: { status: "BUILDING" },
@@ -222,6 +270,7 @@ export function createPublications(
         await tx.project.update({ where: { id: projectId }, data: { livePublicationId: publicationId } });
         await tx.publication.deleteMany({ where: { projectId, id: { not: publicationId } } });
       });
+      await clearStarted([publicationId]);
       log.info({ publicationId }, "Published an app");
       await signals.send(topicOf(projectId));
     },
@@ -229,10 +278,16 @@ export function createPublications(
     async without(ids) {
       if (ids.length === 0) return [];
       const rows = await prisma.publication.findMany({
-        where: { id: { in: ids }, endedAt: null, createdAt: { gt: new Date(Date.now() - TIMEOUT_MS) } },
-        select: { id: true },
+        where: { id: { in: ids }, endedAt: null },
+        select: { id: true, status: true, createdAt: true },
       });
-      const open = new Set(rows.map(({ id }) => id));
+      const started = await startedAtOf(rows.filter((row) => row.status === "BUILDING").map((row) => row.id));
+      const cutoff = Date.now() - TIMEOUT_MS;
+      const open = new Set(
+        rows
+          .filter((row) => (started.get(row.id) ?? row.createdAt.getTime()) > cutoff)
+          .map(({ id }) => id),
+      );
       return ids.filter((id) => !open.has(id));
     },
 

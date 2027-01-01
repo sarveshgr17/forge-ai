@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { APP_SESSION_HEADER } from "@forge/shared";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { env, originOf, startProxy } from "./helpers.ts";
 
 const SITE = "demo-abc123.apps.localhost:3002";
@@ -32,11 +32,29 @@ it("serves a published app to anybody, with the API's type and caching", async (
   const { send, calls } = await start({ headers, body: "<h1>Hi</h1>" });
   const answer = await send("/a%20b?q=1", { host: SITE });
   expect(answer).toMatchObject({ status: 200, body: "<h1>Hi</h1>" });
-  expect(answer.headers).toMatchObject({ "content-type": "text/html", etag: '"x"', "x-content-type-options": "nosniff" });
+  expect(answer.headers).toMatchObject({
+    "content-type": "text/html",
+    etag: '"x"',
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+  });
   expect(answer.headers["x-internal"]).toBeUndefined();
   expect(calls()[0]?.url).toBe("/internal/sites/demo-abc123/files?path=%2Fa%20b");
   expect(calls()[0]?.headers.authorization).toBe(`Bearer ${env.PREVIEW_API_TOKEN}`);
   expect((await send("/", { host: SITE, method: "HEAD" })).body).toBe("");
+  expect(calls()[1]?.method).toBe("HEAD");
+});
+
+it("fails closed when the Redis rate limiter returns an error tuple", async () => {
+  const { send, redis } = await start({ headers: { "content-type": "text/html" }, body: "<h1>Hi</h1>" });
+  const multi = redis.multi.bind(redis);
+  redis.multi = ((...args: Parameters<typeof multi>) => {
+    const tx = multi(...args);
+    vi.spyOn(tx, "exec").mockResolvedValue([[new Error("READONLY"), null], [null, 1]]);
+    return tx;
+  }) as typeof redis.multi;
+  expect((await send("/", { host: SITE })).status).toBe(503);
 });
 
 it("answers 404 where there is no app, and 405 to anything but reading", async () => {
@@ -58,6 +76,8 @@ it("passes an app's requests to its own database, and turns the session into a c
   expect(calls()[0]?.headers).toMatchObject({ [APP_SESSION_HEADER]: "old", authorization: `Bearer ${env.PREVIEW_API_TOKEN}` });
   const [cookie] = answer.headers["set-cookie"] ?? [];
   expect(cookie).toMatch(/^forge_app=new-session; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=Lax$/);
+  expect(answer.headers["content-security-policy"]).toBe("default-src 'none'; frame-ancestors 'none'");
+  expect(answer.headers["referrer-policy"]).toBe("no-referrer");
   expect(answer.headers[APP_SESSION_HEADER]).toBeUndefined();
 });
 

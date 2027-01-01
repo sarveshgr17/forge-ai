@@ -1,4 +1,24 @@
+import { isIP } from "node:net";
 import { z } from "zod";
+
+// Common multi-label public suffixes. A full Public Suffix List requires a dedicated library (e.g. tldts).
+const MULTI_PART_SUFFIXES = new Set([
+  "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "co.jp", "co.in", "com.br",
+  "github.io", "pages.dev", "vercel.app", "workers.dev", "netlify.app",
+]);
+
+const isLocalHost = (hostname: string) =>
+  hostname === "localhost" ||
+  hostname.endsWith(".localhost") ||
+  hostname.endsWith(".test") ||
+  isIP(hostname.replace(/^\[|\]$/g, "")) !== 0;
+
+function registrableDomain(hostname: string): string {
+  const labels = hostname.toLowerCase().split(".").filter(Boolean);
+  if (labels.length <= 2) return labels.join(".");
+  const lastTwo = labels.slice(-2).join(".");
+  return labels.slice(MULTI_PART_SUFFIXES.has(lastTwo) ? -3 : -2).join(".");
+}
 
 /** No credentials for the database or storage, and none that let the proxy act as the runner. */
 const envSchema = z.object({
@@ -27,6 +47,24 @@ const envSchema = z.object({
   SITES_URL: z
     .url({ protocol: /^https?$/ })
     .refine((value) => URL.parse(value)?.origin === value, "Must be an origin, with no path"),
+}).superRefine((env, context) => {
+  const preview = URL.parse(env.PREVIEW_URL);
+  const sites = URL.parse(env.SITES_URL);
+  if (!preview || !sites) return;
+  const refuse = (message: string) => {
+    context.addIssue({ code: "custom", path: ["SITES_URL"], message });
+  };
+  if (preview.origin === sites.origin) {
+    refuse("Must differ from PREVIEW_URL");
+  } else if (preview.hostname.toLowerCase() === sites.hostname.toLowerCase()) {
+    refuse("Must use a different hostname from PREVIEW_URL");
+  } else if (
+    !isLocalHost(preview.hostname) &&
+    !isLocalHost(sites.hostname) &&
+    registrableDomain(preview.hostname) === registrableDomain(sites.hostname)
+  ) {
+    refuse("Must use a separate registrable domain (eTLD+1) from PREVIEW_URL");
+  }
 });
 
 export interface Config {

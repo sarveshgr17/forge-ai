@@ -6,18 +6,18 @@ import type { Mail } from "../../src/lib/mailer.ts";
 import { reply, scriptedModel } from "../ai/model.ts";
 import { createSession } from "../deploy/helpers.ts";
 import {
-  type Actor, authBody, createActor, createProject, errorCode, PASSWORD, post, REFRESH_COOKIE,
+  type Actor, authBody, createActor, createProject, errorCode, headOf, PASSWORD, post, REFRESH_COOKIE,
   refreshTokenOf, setRole, signup, startApp, testConfig, uniqueEmail,
 } from "../helpers.ts";
 
 const NEW_PASSWORD = "another good password";
 
 /** The API with an inbox instead of an email service. */
-async function start() {
+async function start(withModel = true) {
   const inbox: Mail[] = [];
   const failure: { error?: Error } = {};
   const app = await buildApp(testConfig, {
-    model: scriptedModel(reply()),
+    ...(withModel && { model: scriptedModel(reply()) }),
     mailer: {
       send(mail) {
         if (failure.error) return Promise.reject(failure.error);
@@ -48,19 +48,34 @@ const chat = async (actor: Actor) => {
 };
 
 describe("confirming an address", () => {
-  it("is needed for the AI and nothing else, and works once", async () => {
+  it.each([false, true])("checks verification before model availability without a key (verified: %s)", async (verified) => {
+    const { app, mailTo, tokenIn, confirm } = await start(false);
+    const ada = await createActor(app);
+    if (verified) expect((await confirm(tokenIn(await mailTo(ada.email, /Confirm/)))).statusCode).toBe(204);
+    const response = await chat(ada);
+    expect([response.statusCode, errorCode(response)]).toEqual(
+      verified ? [503, "SERVICE_UNAVAILABLE"] : [403, "EMAIL_NOT_VERIFIED"],
+    );
+  });
+
+  it("is needed for the AI, preview deploys and publishing, and works once", async () => {
     const { app, mailTo, tokenIn, confirm } = await start();
     const ada = await createActor(app);
     const refused = await chat(ada);
     expect([refused.statusCode, errorCode(refused)]).toEqual([403, "EMAIL_NOT_VERIFIED"]);
     const { id } = await createProject(ada);
     expect(errorCode(await ada.send("POST", `/api/projects/${id}/publish`))).toBe("EMAIL_NOT_VERIFIED");
+    const deploy = () => ada.send("POST", `/api/projects/${id}/deploy`);
+    const denied = await deploy();
+    expect([denied.statusCode, errorCode(denied)]).toEqual([403, "EMAIL_NOT_VERIFIED"]);
+    expect(await app.prisma.sandboxSession.count({ where: { projectId: id } })).toBe(0);
 
     const mail = await mailTo(ada.email, /Confirm/);
     expect(mail.text).toContain("https://forge.test/verify-email#");
     const token = tokenIn(mail);
     expect((await confirm(token)).statusCode).toBe(204);
     expect((await confirm(token)).statusCode).toBe(404);
+    expect((await deploy()).statusCode).toBe(202);
     expect((await chat(ada)).statusCode).toBe(200);
     expect(authBody(await login(app, ada.email, PASSWORD)).user.isEmailVerified).toBe(true);
   });
@@ -99,14 +114,23 @@ describe("confirming an address", () => {
 });
 
 describe("a forgotten password", () => {
-  it("is replaced once, signs out every device, and confirms the address", async () => {
-    const { app, mailTo, tokenIn } = await start();
-    const { email, refreshToken } = await signup(app);
+  it("is replaced once, signs out every device, revokes email changes, and confirms the address", async () => {
+    const { app, mailTo, tokenIn, confirm } = await start();
+    const { email, refreshToken, accessToken } = await signup(app);
+    const pendingEmail = uniqueEmail();
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/account/email",
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload: { email: pendingEmail, password: PASSWORD },
+    });
+    const changeToken = tokenIn(await mailTo(pendingEmail, /new email/));
     expect((await post(app, "/api/auth/forgot-password", { body: { email: email.toUpperCase() } })).statusCode).toBe(202);
     const token = tokenIn(await mailTo(email, /Reset/));
     const reset = () => post(app, "/api/auth/reset-password", { body: { token, password: NEW_PASSWORD } });
     expect((await reset()).statusCode).toBe(204);
     expect((await reset()).statusCode).toBe(404);
+    expect((await confirm(changeToken)).statusCode).toBe(404);
     expect((await post(app, "/api/auth/refresh", { refreshToken })).statusCode).toBe(401);
     expect((await login(app, email, PASSWORD)).statusCode).toBe(401);
     expect(authBody(await login(app, email, NEW_PASSWORD)).user.isEmailVerified).toBe(true);
@@ -171,9 +195,17 @@ describe("account settings", () => {
     expect(errorCode(await confirm(tokenIn(await mailTo(email, /new email/))))).toBe("EMAIL_TAKEN");
   });
 
-  it("changes the password, and signs out only the other devices", async () => {
-    const app = await startApp();
+  it("changes the password, revokes email changes, and signs out only the other devices", async () => {
+    const { app, mailTo, tokenIn, confirm } = await start();
     const { email, accessToken, refreshToken } = await signup(app);
+    const pendingEmail = uniqueEmail();
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/account/email",
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload: { email: pendingEmail, password: PASSWORD },
+    });
+    const changeToken = tokenIn(await mailTo(pendingEmail, /new email/));
     const other = refreshTokenOf(await login(app, email, PASSWORD));
     const change = (currentPassword: string) =>
       app.inject({
@@ -185,6 +217,7 @@ describe("account settings", () => {
       });
     expect((await change("wrong password")).statusCode).toBe(403);
     expect((await change(PASSWORD)).statusCode).toBe(204);
+    expect((await confirm(changeToken)).statusCode).toBe(404);
     expect((await post(app, "/api/auth/refresh", { refreshToken: other })).statusCode).toBe(401);
     expect((await post(app, "/api/auth/refresh", { refreshToken })).statusCode).toBe(200);
     expect((await login(app, email, NEW_PASSWORD)).statusCode).toBe(200);
@@ -235,7 +268,8 @@ describe("deleting an account", () => {
     await setRole(app, mine.id, bob, "EDITOR");
     await setRole(app, shared.id, bob, "OWNER");
     await setRole(app, his.id, ada, "EDITOR");
-    const session = await createSession(app, { projectId: his.id, userId: ada.userId, status: "READY" });
+    const ownSession = await createSession(app, { projectId: mine.id, userId: ada.userId, status: "READY" });
+    const sharedSession = await createSession(app, { projectId: his.id, userId: ada.userId, status: "READY" });
     const removed = vi.spyOn(app.jobs, "remove");
 
     expect((await remove(ada, "wrong password")).statusCode).toBe(403);
@@ -243,17 +277,43 @@ describe("deleting an account", () => {
     expect((await login(app, ada.email, PASSWORD)).statusCode).toBe(401);
     const left = (await bob.send("GET", "/api/projects")).json<{ id: string }[]>().map(({ id }) => id);
     expect(left.sort()).toEqual([shared.id, his.id].sort());
-    expect(removed).toHaveBeenCalledWith({ sessionId: session.id, slug: session.slug });
+    expect(removed).toHaveBeenCalledWith({ sessionId: ownSession.id, slug: ownSession.slug });
+    expect(removed).toHaveBeenCalledWith({ sessionId: sharedSession.id, slug: sharedSession.slug });
+    expect(await app.prisma.sandboxSession.findUnique({ where: { id: sharedSession.id } })).toBeNull();
     await signup(app, ada.email); // the address is free again
   });
 
-  it("refuses while there is a plan that goes on", async () => {
+  it("leaves a co-owner at capacity and removes only the departing user's sessions", async () => {
+    const app = await startApp();
+    const [ada, bob] = await Promise.all([createActor(app), createActor(app)]);
+    const { id: projectId } = await createProject(ada);
+    await setRole(app, projectId, bob, "OWNER");
+    const before = await headOf(bob, projectId);
+    for (let i = 0; i < testConfig.sandbox.maxPerUser; i++) {
+      const project = await createProject(bob);
+      await createSession(app, { projectId: project.id, userId: bob.userId, status: "READY" });
+    }
+    const past = await createSession(app, { projectId, userId: ada.userId, status: "STOPPED" });
+    const live = await createSession(app, { projectId, userId: ada.userId, status: "READY" });
+    const removed = vi.spyOn(app.jobs, "remove");
+    expect((await remove(ada)).statusCode).toBe(204);
+    expect(removed).toHaveBeenCalledExactlyOnceWith({ sessionId: live.id, slug: live.slug });
+    const sessions = app.prisma.sandboxSession;
+    expect(await sessions.count({ where: { id: { in: [live.id, past.id] } } })).toBe(0);
+    expect(await sessions.count({ where: { userId: bob.userId, endedAt: null } })).toBe(testConfig.sandbox.maxPerUser);
+    expect(await headOf(bob, projectId)).toEqual({ ...before, authorId: null });
+  });
+
+  it("refuses while there is a plan that goes on, without deleting solo projects", async () => {
     const app = await startApp();
     const ada = await createActor(app);
+    const mine = await createProject(ada);
     const where = { userId: ada.userId };
     await app.prisma.subscription.update({ where, data: { plan: "PRO" } });
     expect((await remove(ada)).statusCode).toBe(409);
+    expect(await app.prisma.project.findUnique({ where: { id: mine.id } })).not.toBeNull();
     await app.prisma.subscription.update({ where, data: { cancelAtPeriodEnd: true } });
     expect((await remove(ada)).statusCode).toBe(204);
+    expect(await app.prisma.project.findUnique({ where: { id: mine.id } })).toBeNull();
   });
 });

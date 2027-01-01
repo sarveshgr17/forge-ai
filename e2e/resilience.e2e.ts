@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { services } from "../tests/infra/config.ts";
 import { startInstance } from "./instance.ts";
-import { apiUrl, resourcesOf, routeOf, serviceContainer, signUp } from "./stack.ts";
+import { apiUrl, resourcesOf, routeOf, serviceContainer, signUp, signUpVerified } from "./stack.ts";
 
 // What is left when a process is killed, with no chance to clean up. The tests run at the same
 // time, because both mostly wait, and neither uses what the other one kills.
@@ -79,10 +79,13 @@ it.concurrent("an API killed in the middle of an AI turn: the project is free ag
   }
 });
 
-it.concurrent("a runner killed in the middle of two deploys: one goes on, and one that expired leaves nothing", async () => {
-  const user = await signUp();
+it.concurrent("a runner killed in the middle of two deploys: one goes on, and one that expired leaves nothing", async ({ onTestFinished }) => {
+  const user = await signUpVerified();
   const [resumed, expired] = await Promise.all([user.createProject(), user.createProject()]);
-  const deploys = Promise.all([user.deploy(resumed.id), user.deploy(expired.id)]);
+  onTestFinished(async () => {
+    await Promise.all([resumed, expired].map((project) => user.call("DELETE", `/api/projects/${project.id}`)));
+  });
+  const [firstJob, secondJob] = await Promise.all([user.startDeploy(resumed.id), user.startDeploy(expired.id)]);
   const sessions = async () => {
     const { rows } = await db.query<{ id: string; projectId: string; slug: string; status: string }>(
       `SELECT "id", "projectId", "slug", "status" FROM "SandboxSession" WHERE "projectId" = ANY($1)`,
@@ -90,39 +93,44 @@ it.concurrent("a runner killed in the middle of two deploys: one goes on, and on
     );
     return rows;
   };
-  await vi.waitFor(async () => {
-    expect((await sessions()).map(({ status }) => status)).toEqual(["INSTALLING", "INSTALLING"]);
-  }, { timeout: 60_000, interval: 50 });
-
-  const { container: runner } = await serviceContainer("runner");
-  await runner.kill();
-  let gone: { id: string; slug: string } | undefined;
-  try {
-    gone = (await sessions()).find(({ projectId }) => projectId === expired.id);
-    if (!gone) throw new Error("No session");
-    expect(await resourcesOf(gone.id)).toHaveLength(2); // a container and a network, with nobody to remove them
-    await db.query(`UPDATE "SandboxSession" SET "expiresAt" = now() WHERE "id" = $1`, [gone.id]);
-  } finally {
-    await runner.start();
+  const interrupt = async () => {
     await vi.waitFor(async () => {
-      expect((await runner.inspect()).State.Health?.Status).toBe("healthy");
-    }, { timeout: 60_000, interval: 250 });
-  }
+      expect((await sessions()).map(({ status }) => status)).toEqual(["INSTALLING", "INSTALLING"]);
+    }, { timeout: 60_000, interval: 50 });
+
+    const { container: runner } = await serviceContainer("runner");
+    await runner.kill();
+    let gone: { id: string; slug: string } | undefined;
+    try {
+      gone = (await sessions()).find(({ projectId }) => projectId === expired.id);
+      if (!gone) throw new Error("No session");
+      expect(await resourcesOf(gone.id)).toHaveLength(2); // a container and a network, with nobody to remove them
+      await db.query(`UPDATE "SandboxSession" SET "expiresAt" = now() WHERE "id" = $1`, [gone.id]);
+    } finally {
+      await runner.start();
+      await vi.waitFor(async () => {
+        expect((await runner.inspect()).State.Health?.Status).toBe("healthy");
+      }, { timeout: 60_000, interval: 250 });
+    }
+    return gone;
+  };
 
   // The streams come from the API, and so outlive the runner.
-  const [first, second] = await deploys;
-  expect(first.events.map(({ event }) => event)).toEqual(["queued", "provisioning", "syncing", "installing", "ready"]);
-  expect(second.events.at(-1)).toMatchObject({ event: "failed", data: { message: "This preview has expired." } });
+  const [first, second, gone] = await Promise.all([
+    user.followDeploy(resumed.id, firstJob),
+    user.followDeploy(expired.id, secondJob),
+    interrupt(),
+  ]);
+  expect(first.map(({ event }) => event)).toEqual(["queued", "provisioning", "syncing", "installing", "ready"]);
+  expect(second.at(-1)).toMatchObject({ event: "failed", data: { message: "This preview has expired." } });
 
   // The job of the expired one has run again by now, or soon will. It must not bring it back.
   const { id, slug } = gone;
   await vi.waitFor(async () => { expect(await resourcesOf(id)).toEqual([]); }, { timeout: 60_000, interval: 250 });
   await vi.waitFor(async () => {
-    expect(await jobs.getJobState(second.jobId)).toMatch(/completed|failed/);
+    expect(await jobs.getJobState(secondJob)).toMatch(/completed|failed/);
   }, { timeout: 90_000, interval: 500 });
   expect(await resourcesOf(id)).toEqual([]);
   expect(await routeOf(redis, slug)).toBeUndefined();
   expect((await sessions()).find((session) => session.id === id)?.status).toBe("EXPIRED");
-
-  await Promise.all([resumed, expired].map((project) => user.call("DELETE", `/api/projects/${project.id}`)));
 });

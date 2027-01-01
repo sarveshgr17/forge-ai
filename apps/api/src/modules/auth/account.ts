@@ -16,7 +16,6 @@ import type { PrismaClient } from "../../lib/prisma.ts";
 import { lockUser, QUEUEING } from "../billing/quota.ts";
 import { lockProject } from "../projects/lock.ts";
 import type { Sandboxes } from "../projects/sandboxes.ts";
-import { deleteProject } from "../projects/service.ts";
 import { createEmailToken, takeEmailToken } from "./email-tokens.ts";
 import * as emails from "./emails.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
@@ -203,6 +202,9 @@ export function createAccounts(
       const user = await prisma.$transaction(async (tx) => {
         const { userId, email } = await takeEmailToken(tx, token, ["RESET_PASSWORD"]);
         await revokeSessions(tx, userId, undefined);
+        await tx.emailToken.deleteMany({
+          where: { userId, kind: { in: ["RESET_PASSWORD", "CHANGE_EMAIL"] } },
+        });
         // Whoever opened the link reads this inbox.
         await tx.user.updateMany({
           where: { id: userId, email, emailVerifiedAt: null },
@@ -239,7 +241,9 @@ export function createAccounts(
       await prisma.$transaction(async (tx) => {
         await revokeSessions(tx, userId, refreshToken);
         await tx.user.update({ where: { id: userId }, data: { passwordHash } });
-        await tx.emailToken.deleteMany({ where: { userId, kind: "RESET_PASSWORD" } });
+        await tx.emailToken.deleteMany({
+          where: { userId, kind: { in: ["RESET_PASSWORD", "CHANGE_EMAIL"] } },
+        });
       });
       notify("password", { to: user.email, ...emails.passwordChanged(user.name) });
     },
@@ -249,26 +253,35 @@ export function createAccounts(
 
     async remove(userId, password) {
       await requirePassword(userId, password);
-      const subscription = await prisma.subscription.findUnique({ where: { userId } });
-      if (subscription && subscription.plan !== "FREE" && !subscription.cancelAtPeriodEnd) {
-        throw new DomainError("ALREADY_SUBSCRIBED", "Cancel your plan first, so that you are not charged again.");
-      }
-      for (const projectId of await onlyOwned(prisma, userId)) {
-        await deleteProject({ prisma, sandboxes }, projectId);
-      }
       const running = await prisma.$transaction(async (tx) => {
         await lockUser(tx, userId);
-        const owned = await tx.projectMember.findMany({
-          where: { userId, role: "OWNER" },
-          select: { projectId: true },
-          orderBy: { projectId: "asc" },
-        });
-        for (const { projectId } of owned) await lockProject(tx, projectId);
-        // One that was created, or whose other owner left, in the meantime.
-        if ((await onlyOwned(tx, userId)).length > 0) {
-          throw new DomainError("LAST_OWNER", "Your projects have just changed. Try again.");
+        // Matches stripe.ts locking direction (User -> Subscription), so concurrent webhooks serialize cleanly.
+        const [subscription] = await tx.$queryRaw<{ plan: string; cancelAtPeriodEnd: boolean }[]>`
+          SELECT "plan", "cancelAtPeriodEnd" FROM "Subscription"
+          WHERE "userId" = ${userId}::uuid FOR UPDATE`;
+        if (subscription && subscription.plan !== "FREE" && !subscription.cancelAtPeriodEnd) {
+          throw new DomainError("ALREADY_SUBSCRIBED", "Cancel your plan first, so that you are not charged again.");
         }
-        const sessions = await tx.sandboxSession.findMany({ where: { userId, endedAt: null } });
+        const related = await tx.project.findMany({
+          where: {
+            OR: [
+              { members: { some: { userId, role: "OWNER" } } },
+              { sandboxes: { some: { userId } } },
+            ],
+          },
+          select: { id: true },
+          orderBy: { id: "asc" },
+        });
+        for (const { id } of related) await lockProject(tx, id);
+        const soloIds = await onlyOwned(tx, userId);
+        const sessions = await tx.sandboxSession.findMany({
+          where: { endedAt: null, OR: [{ userId }, { projectId: { in: soloIds } }] },
+        });
+        if (soloIds.length > 0) {
+          await tx.project.deleteMany({ where: { id: { in: soloIds } } });
+        }
+        // D114: shared projects survive. Drop this user's live and historical sessions
+        // before deleting their account (the deployer FK is required).
         await tx.sandboxSession.deleteMany({ where: { userId } });
         await tx.user.delete({ where: { id: userId } });
         return sessions;

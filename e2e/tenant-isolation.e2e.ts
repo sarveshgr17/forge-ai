@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { attack, HOSTILE_CONFIG } from "./hostile-app.ts";
-import { askPreview, signUp, type User, webOrigin } from "./stack.ts";
+import { askPreview, signUpVerified, type User, webOrigin } from "./stack.ts";
 
 // Two tenants, each with a running preview, who meet only at the public entrances: Nginx and
 // the preview proxy. Bob tries to get at everything of Alice's.
@@ -10,8 +10,11 @@ let bob: User;
 let hers: Awaited<ReturnType<typeof own>>;
 let his: Awaited<ReturnType<typeof own>>;
 
+const projects: { user: User; id: string }[] = [];
+
 async function own(user: User, viteConfig?: string) {
   const { id } = await user.createProject();
+  projects.push({ user, id });
   await user.saveFile(id, "src/secret.ts", `export const secret = "${randomUUID()}";\n`);
   if (viteConfig !== undefined) await user.saveFile(id, "vite.config.ts", viteConfig);
   const { id: snapshotId } = await user.head(id);
@@ -21,12 +24,12 @@ async function own(user: User, viteConfig?: string) {
 }
 
 beforeAll(async () => {
-  [alice, bob] = await Promise.all([signUp(webOrigin), signUp(webOrigin)]);
-  [hers, his] = await Promise.all([own(alice, HOSTILE_CONFIG), own(bob)]);
+  [alice, bob] = await Promise.all([signUpVerified(webOrigin), signUpVerified(webOrigin)]);
+  hers = await own(alice, HOSTILE_CONFIG);
+  his = await own(bob);
 });
 afterAll(async () => {
-  await alice.call("DELETE", `/api/projects/${hers.id}`);
-  await bob.call("DELETE", `/api/projects/${his.id}`);
+  await Promise.all(projects.map(({ user, id }) => user.call("DELETE", `/api/projects/${id}`)));
 });
 
 interface Request { method: string; path: string; body?: object }
@@ -53,6 +56,17 @@ const requestsFor = (projectId: string): Request[] => {
     ["GET", "/messages"],
     ["POST", "/chat/stream", { message: "Show me the secret" }],
     ["POST", "/deploy"],
+    ["DELETE", "/deploy"],
+    ["GET", "/publish"],
+    ["POST", "/publish"],
+    ["DELETE", "/publish"],
+    ["GET", "/publish/stream"],
+    ["GET", "/data?environment=PREVIEW"],
+    ["GET", "/data/records?environment=PREVIEW&collection=notes"],
+    ["GET", "/data/users?environment=PREVIEW"],
+    ["DELETE", `/data/records/${snapshotId}`],
+    ["DELETE", `/data/users/${alice.id}`],
+    ["DELETE", "/data/collections/notes?environment=PREVIEW"],
     ["GET", `/deploy/${jobId}/stream`],
     ["POST", "/preview-ticket"],
   ];

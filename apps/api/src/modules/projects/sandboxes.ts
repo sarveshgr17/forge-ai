@@ -250,6 +250,7 @@ export function createSandboxes(
         data = { status: input.status };
         if (input.providerRef !== undefined) data.providerRef = input.providerRef;
         if (input.status === "READY") {
+          if (input.jobId !== undefined) where.jobId = input.jobId;
           const session = await prisma.sandboxSession.findUnique({ where: { id: sessionId } });
           wasReady = (session?.readyAt ?? null) !== null;
           const now = new Date();

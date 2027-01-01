@@ -53,5 +53,6 @@ it("traces requests without the slug, and gives apps no trace of ours", async ()
   expect(spans.map(({ name }) => name)).toEqual(["preview proxy", "preview app"]);
   const text = JSON.stringify(spans.map(({ name, attributes }) => ({ name, attributes })));
   expect(text).not.toMatch(new RegExp(`${slug}|secret|some`));
+  expect(seen.map(({ url }) => url)).toEqual(["/some/path?secret=1"]);
   expect(seen[0]?.headers.traceparent).toBeUndefined();
 });

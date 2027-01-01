@@ -15,7 +15,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 
 /** Checks an Authorization header, in a time that does not depend on it. */
 export function hasToken(authorization: string | undefined, token: string): boolean {
-  return timingSafeEqual(digest(authorization ?? ""), digest(`Bearer ${token}`));
+  return token.length > 0 && timingSafeEqual(digest(authorization ?? ""), digest(`Bearer ${token}`));
 }
 
 export interface MetricsServer {

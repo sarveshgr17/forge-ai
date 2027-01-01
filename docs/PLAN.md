@@ -1,6 +1,6 @@
-# Forge.ai: Build Plan
+# Forge.ai historical build plan (M1–M10)
 
-Ten vertical milestones, built strictly in order. Sources: `docs/SPEC.md` and `.claude/CLAUDE.md`. Tables and constraints: `docs/SCHEMA.md`.
+This records the original ten milestones. See the [README](../README.md) for current setup and verification and the [decision records](DECISIONS.md) for changes made during and after the build.
 
 ## How each milestone works
 
@@ -10,17 +10,6 @@ Ten vertical milestones, built strictly in order. Sources: `docs/SPEC.md` and `.
 4. Record any non-obvious trade-off in `docs/DECISIONS.md`.
 
 Each milestone is capped at 1–3 hours. M4, M5, M7 and M9 have the most scope. M8 is the least predictable, because it depends on a real cluster.
-
-The Stop hook runs `pnpm typecheck` and `pnpm test` whenever `package.json` exists. `pnpm test` includes integration tests, so the Compose services must be running. Test setup fails fast with that message.
-
-## Needed from you
-
-| Before | What | Why |
-|---|---|---|
-| M1 | Make Docker available in this WSL distro | `docker` is not on the PATH here |
-| M2 | Append the CHECK SQL from `SCHEMA.md` to the `init` migration | Migration files are closed to my edits by your settings |
-| M4 (optional) | A Gemini API key in `.env` | Only for a manual smoke test; automated tests use a fake model |
-| M8 | A k3s cluster with gVisor (`runsc`), plus `kubectl` | Needs root; not installed here |
 
 ## Version pins
 
@@ -36,7 +25,7 @@ Checked on npm on 2026-12-25.
 | `ai`, `@ai-sdk/google`, `zod` | ^7.1, ^4.0, ^4 | Peer ranges are compatible |
 | `vitest`, `bullmq` | ^5.1, ^6.9 | Current |
 
-Prisma 7's `migrate dev` no longer runs `generate` or the seed, and the CLI no longer loads `.env`. The `db:*` scripts and `prisma.config.ts` handle these explicitly. Prisma is always invoked as `pnpm exec prisma`.
+Prisma 7's `migrate dev` no longer runs `generate`, and the CLI no longer loads `.env`. The `db:*` scripts and `prisma.config.ts` handle these explicitly. Prisma is always invoked as `pnpm exec prisma`.
 
 ## Design decisions
 
@@ -87,7 +76,7 @@ docker compose up -d --wait && pnpm typecheck && pnpm lint && pnpm test
 
 **Files**
 - `apps/api/{package.json,tsconfig.json,prisma.config.ts}`
-- `apps/api/prisma/schema.prisma`, and `prisma/migrations/*_init/` (generated with `--create-only`, then you append the CHECK SQL)
+- `apps/api/prisma/schema.prisma`, and `prisma/migrations/*_init/` including the CHECK constraints
 - `apps/api/src/{app,server,config}.ts`, `src/lib/{prisma,redis}.ts`
 - `apps/api/src/plugins/{auth,errors,rate-limit,path-guard,origin-check}.ts`
 - `apps/api/src/modules/auth/{routes,service,tokens,password}.ts`
@@ -95,7 +84,7 @@ docker compose up -d --wait && pnpm typecheck && pnpm lint && pnpm test
 - `scripts/generate-keys.ts`: Ed25519 key pair for local use
 
 **Tests first**
-- `constraints.test.ts`: all 22 CHECK constraints exist, so a missed paste fails here; `prisma migrate diff` reports no drift
+- `constraints.test.ts`: all 22 CHECK constraints exist, `prisma migrate diff` reports no drift
 - `signup.test.ts`: normalised email, duplicate in different case returns 409, hash never returned, FREE subscription created
 - `login.test.ts`: a wrong password and an unknown email give identical responses
 - `tokens.test.ts`: rejects wrong `iss`, wrong `aud`, expired tokens, `alg: none` and HS256

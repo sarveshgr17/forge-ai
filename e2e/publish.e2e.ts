@@ -1,26 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { publishStateSchema } from "../packages/shared/src/index.ts";
 import { openBrowser, openContext } from "./browser.ts";
-import { apiUrl, askPreview, cookieOf, signUp, webOrigin } from "./stack.ts";
-
-const MAILPIT = `http://127.0.0.1:${process.env.MAILPIT_PORT ?? "8025"}`;
-const WAIT = { timeout: 15_000, interval: 250 };
-
-/** The token in the newest email to an address with this subject. */
-const tokenFor = (email: string, subject: RegExp) =>
-  vi.waitFor(async () => {
-    const found = await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`);
-    const { messages } = (await found.json()) as { messages: { ID: string; Subject: string }[] };
-    const id = messages.find(({ Subject }) => subject.test(Subject))?.ID;
-    if (id === undefined) throw new Error("The email has not arrived");
-    const { Text } = (await (await fetch(`${MAILPIT}/api/v1/message/${id}`)).json()) as { Text: string };
-    const token = /https?:\/\/\S+#(\S+)/.exec(Text)?.[1];
-    if (token === undefined) throw new Error(`No link: ${Text}`);
-    expect(Text).toContain(webOrigin);
-    return token;
-  }, WAIT);
+import { apiUrl, askPreview, cookieOf, signUp, signUpVerified, tokenFor } from "./stack.ts";
 
 const post = (path: string, body: object) =>
   fetch(apiUrl + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -67,8 +50,7 @@ it("confirms an address, and lets somebody back in who forgot their password", a
 });
 
 it("publishes an app with a database and accounts, which anybody can use", async () => {
-  const user = await signUp();
-  await post("/api/auth/verify-email", { token: await tokenFor(user.email, /Confirm/) });
+  const user = await signUpVerified();
   const { id } = await user.createProject();
   const client = await readFile(join(import.meta.dirname, "../apps/api/templates/backend/forge.ts"), "utf8");
   await user.saveFile(id, "src/lib/forge.ts", client);

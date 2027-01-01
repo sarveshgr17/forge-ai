@@ -55,12 +55,17 @@ it("checkout sends the user to Stripe, with a customer of their own", async () =
   expect((await billingOf(ada)).subscription.plan).toBe("FREE"); // only Stripe's event changes it
 });
 
-it("creates one customer, even when checkout is opened several times at once", async () => {
-  const { ada, routes } = await startBilling();
+it("creates one customer and sends a checkout idempotency key for concurrent opens", async () => {
+  const { ada, fake, routes } = await startBilling();
   const responses = await Promise.all([checkout(ada), checkout(ada), checkout(ada)]);
   expect(responses.map(({ statusCode }) => statusCode)).toEqual([200, 200, 200]);
   await checkout(ada);
   expect(routes().filter((route) => route === "POST /v1/customers")).toHaveLength(1);
+  const keys = fake.requests
+    .filter(({ route }) => route === "POST /v1/checkout/sessions")
+    .map(({ idempotencyKey }) => idempotencyKey);
+  expect(keys.length).toBeGreaterThan(0);
+  expect(keys.every((key) => typeof key === "string" && key.startsWith(`forge-checkout-${ada.userId}-`))).toBe(true);
 });
 
 it("does not sell a second subscription, even if the event of the first is still on its way", async () => {

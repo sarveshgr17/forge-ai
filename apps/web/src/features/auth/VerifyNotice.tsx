@@ -4,7 +4,7 @@ import { Button } from "../../components/ui/Button.tsx";
 import { Notice } from "../../components/ui/Notice.tsx";
 import { messageOf } from "../../lib/http.ts";
 
-/** For those who have not yet opened the link in our email. Until then they cannot use the AI. */
+/** For those who have not yet opened the link in our email. */
 export function VerifyNotice({ className }: { className?: string }) {
   const api = useApi();
   const { email, isEmailVerified } = useUser();
@@ -20,7 +20,7 @@ export function VerifyNotice({ className }: { className?: string }) {
         </Button>
       }
     >
-      Confirm your email address to use the AI and to publish. We sent a link to {email}.
+      Confirm your email address to use the AI, run previews, and publish. We sent a link to {email}.
       {resend.error && <span className="block text-danger-fg">{messageOf(resend.error)}</span>}
     </Notice>
   );

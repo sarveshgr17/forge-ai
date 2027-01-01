@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { pipeline, Readable } from "node:stream";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { APP_API_PATH, APP_SESSION_HEADER } from "@forge/shared";
 import { carrierOf } from "@forge/telemetry";
 import type { Redis } from "ioredis";
@@ -62,25 +64,46 @@ export function createApps({
         return false;
       }
       const key = `forge:site-limit:${name}:${String(Math.floor(Date.now() / 60_000))}`;
-      const [[, count] = []] = (await redis.multi().incr(key).expire(key, 120).exec()) ?? [];
-      if (Number(count) > FILES_PER_MINUTE) throw new TooMany();
+      const results = await redis.multi().incr(key).expire(key, 120).exec();
+      if (!results) throw new Error("Redis transaction aborted");
+      for (const [error] of results) {
+        if (error) throw error;
+      }
+      const count = results[0]?.[1];
+      if (typeof count !== "number" || !Number.isFinite(count)) {
+        throw new Error("Unexpected Redis rate-limit response");
+      }
+      if (count > FILES_PER_MINUTE) throw new TooMany();
       const etag = incoming.headers["if-none-match"];
+      const isHead = incoming.method === "HEAD";
       const answer = await ask(`/sites/${name}/files?path=${encodeURIComponent(decoded)}`, {
+        method: isHead ? "HEAD" : "GET",
         headers: etag === undefined ? {} : { "if-none-match": etag },
       });
       if (answer.status === 404) {
         await answer.body?.cancel();
         return false;
       }
-      if (answer.status !== 200 && answer.status !== 304) throw new Error(`The API answered ${String(answer.status)}`);
-      const headers: Record<string, string> = { "x-content-type-options": "nosniff" };
-      for (const header of ["content-type", "cache-control", "etag"]) {
+      if (answer.status !== 200 && answer.status !== 304) {
+        await answer.body?.cancel();
+        throw new Error(`The API answered ${String(answer.status)}`);
+      }
+      const headers: Record<string, string> = {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+      };
+      for (const header of ["content-type", "cache-control", "etag", "content-length"]) {
         const value = answer.headers.get(header);
         if (value !== null) headers[header] = value;
       }
-      const body = Buffer.from(await answer.arrayBuffer());
-      if (answer.status === 200) headers["content-length"] = String(body.length);
-      response.writeHead(answer.status, headers).end(incoming.method === "HEAD" ? undefined : body);
+      if (isHead || answer.status === 304 || answer.body === null) {
+        await answer.body?.cancel();
+        response.writeHead(answer.status, headers).end();
+        return true;
+      }
+      response.writeHead(answer.status, headers);
+      pipeline(Readable.fromWeb(answer.body as WebReadableStream<Uint8Array>), response, () => undefined);
       return true;
     },
 
@@ -107,6 +130,8 @@ export function createApps({
         .writeHead(answer.status, {
           "cache-control": "no-store",
           "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
           "content-type": answer.headers.get("content-type") ?? "application/json",
           ...(next !== null && { "set-cookie": cookie.write(next) }),
         })

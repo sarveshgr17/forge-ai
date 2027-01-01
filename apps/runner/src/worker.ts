@@ -67,7 +67,9 @@ export async function startRunner({
   const workers = [
     work(QUEUES.deploy, concurrency, (job) => {
       const data = deployJobSchema.parse(job.data);
-      return traced("deploy job", data, () => deploy(data));
+      const jobId = job.id;
+      if (!jobId) throw new Error("Missing deploy job ID");
+      return traced("deploy job", data, () => deploy({ ...data, jobId }));
     }),
     work(QUEUES.sync, 5, (job) => {
       const data = syncJobSchema.parse(job.data);

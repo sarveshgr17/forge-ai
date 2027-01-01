@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { previewRouteKey, type DeployJob } from "@forge/shared";
 import { expect, it } from "vitest";
 import { createDeployer } from "../src/deploy.ts";
 import { SandboxError, type SandboxSpec } from "../src/providers/types.ts";
+import { createReconciler } from "../src/reconcile.ts";
 import { createWorld } from "./fakes.ts";
 import { text } from "./provider-contract.ts";
 
-const jobFor = (spec: SandboxSpec): DeployJob => ({
+const jobFor = (spec: SandboxSpec): DeployJob & { jobId: string } => ({
+  jobId: randomUUID(),
   ...spec,
   endsBy: new Date(Date.now() + 60_000).toISOString(),
 });
@@ -149,4 +152,43 @@ it("cleans up when the user stops the preview during a restart", async () => {
   await run();
   expect(fakeProvider.existing.size).toBe(0);
   expect(await routes.get(spec.slug)).toBeUndefined();
+});
+
+it.each([false, true])("retries READY alone after a reporting failure (lost reply: %s)", async (lostReply) => {
+  const { deps, fakeApi, fakeProvider, routes } = createWorld();
+  const spec = fakeApi.addSession();
+  const report = deps.api.report;
+  let attempts = 0;
+  deps.api.report = async (id, input) => {
+    if (input.status === "READY" && ++attempts === 1) {
+      if (lostReply) await report(id, input);
+      throw new Error("disconnected");
+    }
+    return report(id, input);
+  };
+  await createDeployer(deps)(jobFor(spec));
+  expect(attempts).toBe(2);
+  expect(fakeApi.sessionOf(spec.sessionId).status).toBe("READY");
+  expect(fakeProvider.calls).toEqual(["destroy", "create", "sync", "install", "start", "waitUntilReady"]);
+  expect(await routes.get(spec.slug)).toBeDefined();
+});
+
+it("recovers a reused sandbox on reconciliation after READY retries run out", async () => {
+  const { deps, fakeApi, fakeProvider, routes, spec, run } = await startReused();
+  const report = deps.api.report;
+  deps.api.report = async (sessionId, input) => {
+    if (input.status === "READY") throw new Error("API 503");
+    return report(sessionId, input);
+  };
+  await expect(run()).rejects.toThrow("API 503");
+  expect(fakeProvider.existing.has(spec.sessionId)).toBe(true);
+  expect(await routes.get(spec.slug)).toBeDefined();
+  expect(fakeApi.sessionOf(spec.sessionId).status).toBe("SYNCING");
+  deps.api.report = report;
+  const reconcile = createReconciler(deps);
+  await reconcile();
+  await reconcile();
+  expect(fakeApi.sessionOf(spec.sessionId).status).toBe("READY");
+  expect(fakeApi.calls).toEqual(["SYNCING", "READY"]);
+  expect(fakeProvider.calls).toEqual(["stop", "start", "waitUntilReady"]);
 });

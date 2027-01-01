@@ -3,15 +3,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { attack, HOSTILE_CONFIG } from "./hostile-app.ts";
 import { type Instance, startInstance } from "./instance.ts";
 import {
-  apiUrl, envOf, previewPort, runOn, sendRaw, serviceContainer, signUp, type User, webOrigin,
+  apiUrl, envOf, previewPort, runOn, sendRaw, serviceContainer, signUp, signUpVerified, type User, webOrigin,
 } from "./stack.ts";
 
 const webPort = Number(new URL(webOrigin).port);
 const apiPort = Number(new URL(apiUrl).port);
 
 let instance: Instance;
-beforeAll(async () => { instance = await startInstance(); });
-afterAll(() => instance.close());
+beforeAll(async () => {
+  instance = await startInstance();
+  return () => instance.close();
+});
 
 describe("roles", () => {
   let owner: User;
@@ -28,7 +30,7 @@ describe("roles", () => {
       expect((await owner.call("POST", `${project}/members`, { email, role })).status).toBe(201);
     }
   });
-  afterAll(() => owner.call("DELETE", project));
+  afterAll(() => project && owner.call("DELETE", project));
 
   const headId = async () => (await owner.head(project.split("/").at(-1) ?? "")).id;
   const state = async () =>
@@ -265,12 +267,12 @@ describe("a hostile project in a sandbox", () => {
   let preview: Awaited<ReturnType<User["openPreview"]>>;
 
   beforeAll(async () => {
-    user = await signUp(webOrigin);
+    user = await signUpVerified(webOrigin);
     projectId = (await user.createProject()).id;
     await user.saveFile(projectId, "vite.config.ts", HOSTILE_CONFIG);
     preview = await user.openPreview(projectId);
   });
-  afterAll(() => user.call("DELETE", `/api/projects/${projectId}`));
+  afterAll(() => projectId && user.call("DELETE", `/api/projects/${projectId}`));
 
   const each = (targets: string[], result: string | number) =>
     Object.fromEntries(targets.map((target) => [target, result]));

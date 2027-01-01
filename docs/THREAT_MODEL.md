@@ -157,6 +157,7 @@ Each sandbox has a session row with who deployed it, which snapshot, and how it 
 | Threat | Mitigation | Proof |
 |---|---|---|
 | Using up CPU, memory, disk or processes | 1 CPU, 1.5 GB, files in size-limited memory (D47, D73), and 256 processes in Docker. For Kubernetes see R4 | `docker-hardening.test.ts`, `k8s-hardening.k8s.ts` |
+| Unverified accounts consume preview capacity | The API checks email verification before starting or restarting a preview. Project roles still govern viewing and stopping (D113) | `auth/account.test.ts`, `e2e/deploy.e2e.ts` |
 | Many sandboxes | 2 per user under a row lock (D40), and a `ResourceQuota` for all. Build checks have none of those 2, but each user has one at a time, and a runner does two (D94) | `deploy/deploy.test.ts`, `billing/quota.test.ts`, `k8s-cluster.k8s.ts` |
 | Build checks that never end | The API waits 2 minutes, and the reconciler removes a sandbox whose check nobody waits for (D94) | `deploy/checks.test.ts`, `check.test.ts` |
 | Output of a build or deploy that gives the model orders | It is marked as data. The model can only change files of this project, and the user can roll back. A deploy's output is only sent when a user asks for it, who sees it first (D97) | `ai/think.test.ts` |

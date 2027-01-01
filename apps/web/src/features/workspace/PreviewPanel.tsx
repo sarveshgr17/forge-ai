@@ -28,6 +28,15 @@ const DEVICES = {
 } satisfies Record<string, { label: string; Icon: LucideIcon; width: string }>;
 type Device = keyof typeof DEVICES;
 
+/** Refuses invalid, non-HTTP, or same-origin URLs before passing them to an iframe with allow-same-origin. */
+function previewUrlOf(raw: string | undefined): URL | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = URL.parse(raw);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return undefined;
+  if (parsed.origin === window.location.origin) return undefined;
+  return parsed;
+}
+
 /** In the middle of the panel, when there is no preview to show. */
 function Empty({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -185,6 +194,8 @@ function Frame({
     );
   }
   const isDesktop = device === "desktop";
+  const previewUrl = previewUrlOf(ticket.data?.url);
+  const hasUnsafeUrl = ticket.data !== undefined && previewUrl === undefined;
   return (
     <>
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
@@ -192,7 +203,7 @@ function Frame({
         <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-xs text-fg-3">
           <Globe className="size-3.5 shrink-0 text-fg-4" />
           {/* Without the ticket, which nobody else should see. */}
-          <span className="truncate">{ticket.data ? new URL(ticket.data.url).host : "Opening…"}</span>
+          <span className="truncate">{previewUrl ? previewUrl.host : hasUnsafeUrl ? "Unavailable" : "Opening…"}</span>
         </div>
         <Tip label="Reload">
           <Button look="quiet" size="icon" aria-label="Reload preview" disabled={ticket.isFetching} onClick={reload}>
@@ -205,7 +216,10 @@ function Frame({
       {ticket.error && (
         <Notice className="m-2" actions={<Button size="sm" onClick={reload}>Try again</Button>}>{messageOf(ticket.error)}</Notice>
       )}
-      {ticket.data ? (
+      {hasUnsafeUrl && (
+        <Notice className="m-2">The preview address is not safe to open.</Notice>
+      )}
+      {previewUrl ? (
         <div className="min-h-0 flex-1 overflow-auto bg-depth">
           <div
             className={cn("mx-auto h-full transition-[max-width] duration-300", !isDesktop && "py-4")}
@@ -213,8 +227,8 @@ function Frame({
           >
             {/* The key makes it a new frame. Changing `src` would add a step to the browser's history. */}
             <iframe
-              key={ticket.data.url}
-              src={ticket.data.url}
+              key={previewUrl.href}
+              src={previewUrl.href}
               title="Preview"
               sandbox="allow-scripts allow-forms allow-same-origin"
               referrerPolicy="no-referrer"
@@ -223,7 +237,7 @@ function Frame({
           </div>
         </div>
       ) : (
-        !ticket.error && <Loading label="Opening the preview" />
+        !ticket.error && !hasUnsafeUrl && <Loading label="Opening the preview" />
       )}
     </>
   );

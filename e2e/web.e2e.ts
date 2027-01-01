@@ -4,19 +4,19 @@ import type { Browser, Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { services } from "../tests/infra/config.ts";
 import { lines, openBrowser, openContext, typeCode } from "./browser.ts";
-import { signUp, type User } from "./stack.ts";
+import { signUp, tokenFor, type User } from "./stack.ts";
 
 const db = new pg.Client({ connectionString: services.databaseUrl });
 const WAIT = { timeout: 30_000, interval: 250 };
 let browser: Browser;
-let close: () => Promise<void>;
+let close: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
   await db.connect();
   ({ browser, close } = await openBrowser());
 });
 afterAll(async () => {
-  await close();
+  await close?.();
   await db.end();
 });
 
@@ -53,9 +53,14 @@ it("signs up, creates a project, edits it, runs a private preview, and restores 
   await page.goto("/");
   await page.getByRole("link", { name: "Create an account" }).click();
   await page.getByLabel("Name").fill("Ada");
-  await page.getByLabel("Email").fill(`e2e-${randomUUID()}@example.com`);
+  const email = `e2e-${randomUUID()}@example.com`;
+  await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password", { exact: true }).fill(randomUUID());
   await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByText(/Confirm your email address/).waitFor();
+  await page.goto(`/verify-email#${await tokenFor(email, /Confirm/)}`);
+  await page.getByRole("heading", { name: "Email confirmed" }).waitFor();
+  await page.getByRole("link", { name: "Go to your projects" }).click();
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByLabel("Name").fill("Bakery");
   await page.getByRole("button", { name: "Create" }).click();

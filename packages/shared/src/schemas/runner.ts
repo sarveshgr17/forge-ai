@@ -56,6 +56,8 @@ export type SandboxErrorCode = z.infer<typeof sandboxErrorCodeSchema>;
 export const reportStatusSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.enum(["PROVISIONING", "SYNCING", "INSTALLING", "READY"]),
+    /** A delayed READY must still belong to this deploy, even on a reused session. */
+    jobId: z.string().min(1).max(64).optional(),
     /** The provider's own name for the sandbox. */
     providerRef: z.string().min(1).max(255).optional(),
   }),
@@ -68,7 +70,7 @@ export const reportStatusSchema = z.discriminatedUnion("status", [
 ]);
 export type ReportStatusInput = z.infer<typeof reportStatusSchema>;
 
-/** Not accepted means that the session is over, or was READY already. `status` tells which. */
+/** Not accepted means that the session is over, was READY already, or has a newer job. `status` tells which. */
 export const reportStatusResultSchema = z.object({
   accepted: z.boolean(),
   status: sandboxStatusSchema,

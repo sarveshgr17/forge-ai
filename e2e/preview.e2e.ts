@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { previewTicketResponseSchema } from "../packages/shared/src/index.ts";
 import { services } from "../tests/infra/config.ts";
-import { askPreview, cookieOf, previewPort, resourcesOf, routeOf, signUp } from "./stack.ts";
+import { askPreview, cookieOf, previewPort, resourcesOf, routeOf, signUp, signUpVerified } from "./stack.ts";
 
 const redis = new Redis(services.redisUrl);
 const db = new pg.Client({ connectionString: services.databaseUrl });
@@ -25,7 +25,7 @@ const messagesOf = (ws: WebSocket) => {
 };
 
 it("opens a private preview with a ticket, reloads it on an edit, and keeps it alive", async () => {
-  const [user, stranger] = await Promise.all([signUp(), signUp()]);
+  const [user, stranger] = await Promise.all([signUpVerified(), signUp()]);
   const project = await user.createProject();
   const { events } = await user.deploy(project.id);
   const last = events.at(-1);

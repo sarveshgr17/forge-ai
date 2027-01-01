@@ -56,7 +56,7 @@ export const newId = (prefix: string) =>
 
 /** Stripe's API as far as we use it, for the real SDK to talk to. */
 async function startFakeStripe() {
-  const requests: { route: string; params: URLSearchParams }[] = [];
+  const requests: { route: string; params: URLSearchParams; idempotencyKey?: string }[] = [];
   const subscriptions = new Map<string, FakeSubscription>();
   const customers = new Map<string, string>(); // by idempotency key
   const fake = {
@@ -100,7 +100,12 @@ async function startFakeStripe() {
       for await (const chunk of request) body += String(chunk);
       const params = request.method === "GET" ? url.searchParams : new URLSearchParams(body);
       const route = `${String(request.method)} ${url.pathname}`;
-      requests.push({ route, params });
+      const idempotencyKey = request.headers["idempotency-key"];
+      requests.push({
+        route,
+        params,
+        ...(typeof idempotencyKey === "string" && { idempotencyKey }),
+      });
       const [status, json] = answer(route, params, String(request.headers["idempotency-key"]));
       await fake.beforeAnswer();
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(json));

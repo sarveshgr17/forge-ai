@@ -37,7 +37,7 @@ it("asks for a confirmed address, and stops asking once the link was opened", as
   const server = new FakeServer();
   server.user = { ...ADA, isEmailVerified: false };
   const { user, router } = renderApp(server);
-  await screen.findByText(/Confirm your email address/);
+  await screen.findByText(/Confirm your email address to use the AI, run previews, and publish/);
   await user.click(button("Send again"));
   await screen.findByRole("button", { name: "Sent" });
   await router.navigate("/verify-email#the-token");

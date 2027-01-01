@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { createRegistry, serveMetrics } from "../src/index.ts";
+import { createRegistry, hasToken, serveMetrics } from "../src/index.ts";
 import { Counter } from "prom-client";
 
 const token = "t".repeat(32);
@@ -53,4 +53,8 @@ it("registries do not share metrics, so that one process can hold several apps",
       new Counter({ ...options, registers: [registry] });
     }
   }).not.toThrow();
+});
+
+it("refuses an empty expected token even when the header matches", () => {
+  expect(hasToken("Bearer ", "")).toBe(false);
 });

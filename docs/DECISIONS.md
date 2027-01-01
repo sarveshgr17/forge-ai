@@ -634,3 +634,15 @@ A message that thinks could use at most 300,000 tokens, and now has no limit of 
 Each reply, the chat and the billing page show a percentage, rounded down, and "<1%" for less than one. A reply to somebody else's message shows none, because it is a share of that person's limit, which we do not know. The API still sends tokens.
 
 **Why:** Hardly anybody knows what a token is worth, while a share says at once how many more messages are possible. The cost: when somebody changes plans, the shares of their old replies change too.
+
+## D113: Running a preview also needs a confirmed email address
+
+This extends D104 to starting and restarting previews. Project roles still decide who can view or stop one. End-to-end tests that need to deploy confirm the address through Mailpit and the public verification route. Ordinary sign-up stays unconfirmed.
+
+**Why:** Even a private preview runs somebody else's code and uses sandbox capacity. Checking before we reserve a slot keeps an unconfirmed account from starting that work. The extra email step in tests catches changes to the real sign-up flow and lets us check that an unconfirmed editor gets no session.
+
+## D114: Deleting an account ends the previews that user started
+
+The API deletes projects where the user is the only owner, including any preview started by another member. Shared projects, their files and other members' previews stay. In the same transaction the API deletes the departing user's live and historical sandbox sessions. It queues removal of the live sandboxes after commit. The reconciler catches any missed removals (D41).
+
+**Why:** A session needs a deployer. Transferring it can put a remaining owner over the cap (D40) and misattribute earlier deploys. We give up that session history. An editor can start a new preview with a free slot.

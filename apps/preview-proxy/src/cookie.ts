@@ -24,7 +24,15 @@ const OURS = new Set([NAME, HOST_NAME, APP_NAME, `__Host-${APP_NAME}`]);
 
 const claimsSchema = z.object({ slug: previewSlugSchema, exp: z.int() });
 
+const MAX_COOKIE_CANDIDATES = 16;
+
 const nameOf = (pair: string) => (pair.split("=", 1)[0] ?? "").trim();
+const valueOf = (pair: string): string | undefined => {
+  const index = pair.indexOf("=");
+  if (index === -1) return undefined;
+  const value = pair.slice(index + 1).trim();
+  return value === "" ? undefined : value;
+};
 const pairsOf = (header: string) => header.split(";").map((pair) => pair.trim()).filter(Boolean);
 
 export interface Cookies {
@@ -42,9 +50,19 @@ export interface Cookies {
 export function createAppCookie({ baseUrl, isFramed }: { baseUrl: string; isFramed: boolean }) {
   const name = new URL(baseUrl).protocol === "https:" ? `__Host-${APP_NAME}` : APP_NAME;
   const scope = isFramed ? "SameSite=None; Partitioned" : "SameSite=Lax";
+  const readAll = (header: string | undefined): string[] => {
+    const values: string[] = [];
+    for (const pair of pairsOf(header ?? "")) {
+      if (nameOf(pair) !== name) continue;
+      const value = valueOf(pair);
+      if (value !== undefined) values.push(value);
+      if (values.length >= MAX_COOKIE_CANDIDATES) break;
+    }
+    return values;
+  };
   return {
-    read: (header: string | undefined): string | undefined =>
-      pairsOf(header ?? "").find((pair) => nameOf(pair) === name)?.slice(name.length + 1),
+    readAll,
+    read: (header: string | undefined): string | undefined => readAll(header)[0],
     /** An empty token removes the cookie. */
     write: (token: string): string =>
       `${name}=${token}; Path=/; Max-Age=${String(token === "" ? 0 : APP_SESSION_TTL_S)}; HttpOnly; Secure; ${scope}`,
@@ -70,10 +88,13 @@ export function createCookies({ secret, baseUrl }: { secret: string; baseUrl: st
     },
 
     async verify(header, slug) {
-      // An app on another subdomain may have planted one of the same name, so try them all.
+      // An app on another subdomain may have planted one of the same name, so try them all (bounded).
+      let tried = 0;
       for (const pair of pairsOf(header ?? "")) {
         if (nameOf(pair) !== name) continue;
-        const token = pair.slice(pair.indexOf("=") + 1).trim();
+        const token = valueOf(pair);
+        if (token === undefined) continue;
+        if (++tried > MAX_COOKIE_CANDIDATES) break;
         const payload = await jwtVerify(token, key, {
           algorithms: [ALGORITHM],
           audience: AUDIENCE,

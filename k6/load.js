@@ -2,7 +2,7 @@
 import http from "k6/http";
 import { check, fail, sleep } from "k6";
 import exec from "k6/execution";
-import { Counter } from "k6/metrics";
+import { Counter, Rate } from "k6/metrics";
 
 const BASE = __ENV.BASE_URL || "http://localhost:5173";
 const JSON_TYPE = { "content-type": "application/json" };
@@ -11,6 +11,9 @@ const READERS = 2;
 const EDITORS = 2;
 const CHATTERS = 6; // each may send 10 messages a minute
 
+const committed = new Counter("edits_committed");
+const conflicts = new Counter("edit_conflicts");
+const conflictRate = new Rate("edit_conflict_rate");
 const turns = new Counter("chat_turns_completed");
 
 export const options = {
@@ -19,7 +22,6 @@ export const options = {
     browse: {
       executor: "ramping-arrival-rate", exec: "browse",
       startRate: 10, timeUnit: "1s", preAllocatedVUs: 50, maxVUs: 200,
-      // Three requests each. One API process is busy all the time at about twice as many.
       stages: [{ target: 50, duration: "15s" }, { target: 50, duration: "35s" }],
     },
     edit: {
@@ -114,9 +116,12 @@ export function edit({ editors }) {
     baseSnapshotId: files.json("id"),
   });
   const response = http.put(`${project}/files`, body, {
-    ...params(token, "edit"), responseCallback: http.expectedStatuses(200, 201, 409),
+    ...params(token, "edit"), responseCallback: http.expectedStatuses(200, 201),
   });
-  check(response, { "is saved, or a conflict": ({ status }) => [200, 201, 409].includes(status) });
+  const saved = check(response, { "edit committed": ({ status }) => status === 200 || status === 201 });
+  committed.add(saved ? 1 : 0);
+  conflicts.add(response.status === 409 ? 1 : 0);
+  conflictRate.add(response.status === 409);
 }
 
 export function chat({ chatters }) {

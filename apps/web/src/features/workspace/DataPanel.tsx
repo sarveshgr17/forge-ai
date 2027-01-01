@@ -78,8 +78,9 @@ function Records({ url, projectId, environment, collection, onRemove }: {
   const records = useInfiniteQuery({
     queryKey: keys.dataRecords(projectId, environment, collection),
     queryFn: ({ pageParam, signal }) => {
-      const before = pageParam === undefined ? "" : `&before=${pageParam}`;
-      return api.json(`${url}/records?environment=${environment}&collection=${collection}${before}`, dataRecordSchema.array(), { signal });
+      const params = new URLSearchParams({ environment, collection });
+      if (pageParam !== undefined) params.set("before", pageParam);
+      return api.json(`${url}/records?${params.toString()}`, dataRecordSchema.array(), { signal });
     },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => (page.length < PAGE ? undefined : page.at(-1)?.id),
@@ -99,7 +100,7 @@ function Records({ url, projectId, environment, collection, onRemove }: {
             <Cell>{time.format(new Date(row.createdAt))}</Cell>
             <DeleteCell
               label="Delete this item"
-              onDelete={() => { onRemove({ path: `/records/${row.id}`, title: "Delete this item?", text: "This cannot be undone." }); }}
+              onDelete={() => { onRemove({ path: `/records/${encodeURIComponent(row.id)}`, title: "Delete this item?", text: "This cannot be undone." }); }}
             />
           </tr>
         ))}
@@ -120,7 +121,7 @@ function AppUsers({ url, projectId, environment, onRemove }: {
   const api = useApi();
   const users = useQuery({
     queryKey: keys.dataUsers(projectId, environment),
-    queryFn: ({ signal }) => api.json(`${url}/users?environment=${environment}`, dataUserSchema.array(), { signal }),
+    queryFn: ({ signal }) => api.json(`${url}/users?${new URLSearchParams({ environment }).toString()}`, dataUserSchema.array(), { signal }),
   });
   if (users.isPending) return <Loading />;
   if (users.error) return <LoadError message={messageOf(users.error)} onRetry={() => { void users.refetch(); }} />;
@@ -134,7 +135,7 @@ function AppUsers({ url, projectId, environment, onRemove }: {
           <Cell>{time.format(new Date(createdAt))}</Cell>
           <DeleteCell
             label={`Delete ${email}`}
-            onDelete={() => { onRemove({ path: `/users/${id}`, title: `Delete ${email}?`, text: "Their account in this app and everything they added are deleted. This cannot be undone." }); }}
+            onDelete={() => { onRemove({ path: `/users/${encodeURIComponent(id)}`, title: `Delete ${email}?`, text: "Their account in this app and everything they added are deleted. This cannot be undone." }); }}
           />
         </tr>
       ))}
@@ -154,7 +155,7 @@ export function DataPanel({ projectId }: { projectId: string }) {
   const url = `/api/projects/${projectId}/data`;
   const overview = useQuery({
     queryKey: keys.data(projectId, environment),
-    queryFn: ({ signal }) => api.json(`${url}?environment=${environment}`, dataOverviewSchema, { signal }),
+    queryFn: ({ signal }) => api.json(`${url}?${new URLSearchParams({ environment }).toString()}`, dataOverviewSchema, { signal }),
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey: keys.data(projectId, environment) });
   const remove = useMutation({
@@ -237,7 +238,7 @@ export function DataPanel({ projectId }: { projectId: string }) {
                       size="sm"
                       onClick={() => {
                         ask({
-                          path: `/collections/${collection.name}?environment=${environment}`,
+                          path: `/collections/${encodeURIComponent(collection.name)}?${new URLSearchParams({ environment }).toString()}`,
                           title: `Delete everything in ${collection.name}?`,
                           text: `${String(collection.count)} items of the ${ENVIRONMENTS[environment].toLowerCase()} app are deleted. This cannot be undone.`,
                         });

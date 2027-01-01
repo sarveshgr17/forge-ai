@@ -71,6 +71,17 @@ describe("the internal listener", () => {
 });
 
 describe("reporting a status", () => {
+  it("ignores a delayed READY for a previous job on a reused session", async () => {
+    const { ada, project, deploy, call, report, session } = await startWithProject();
+    const { id, jobId } = await deploy(ada, project.id);
+    await report(id, { status: "READY" });
+    await deploy(ada, project.id);
+    await report(id, { status: "SYNCING" });
+    const response = await call("POST", `/${id}/status`, { status: "READY", jobId });
+    expect(response.json()).toEqual({ accepted: false, status: "SYNCING" });
+    expect((await session(id)).status).toBe("SYNCING");
+  });
+
   it("moves the session along, and starts the idle time when it is ready", async () => {
     const { ada, project, deploy, report, session, app } = await startWithProject();
     const { id } = await deploy(ada, project.id);

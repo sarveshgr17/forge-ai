@@ -13,6 +13,7 @@ import {
 } from "../packages/shared/src/index.ts";
 import Docker from "dockerode";
 import type { Redis } from "ioredis";
+import { expect, vi } from "vitest";
 
 export const apiUrl = `http://127.0.0.1:${process.env.API_PORT ?? "3000"}`;
 export const previewPort = Number(process.env.PREVIEW_PORT ?? "3002");
@@ -48,6 +49,32 @@ export function askPreview(url: string, options: Parameters<typeof sendRaw>[2] =
 /** The `name=value` of the first cookie that an answer sets. */
 export const cookieOf = (answer: { headers: IncomingHttpHeaders }) =>
   answer.headers["set-cookie"]?.[0]?.split(";", 1)[0] ?? "";
+
+const MAILPIT = `http://127.0.0.1:${process.env.MAILPIT_PORT ?? "8025"}`;
+const WAIT = { timeout: 15_000, interval: 250 };
+
+/** The token in the newest email to an address with this subject. */
+export const tokenFor = (email: string, subject: RegExp) =>
+  vi.waitFor(async () => {
+    const found = await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`);
+    const { messages } = (await found.json()) as { messages: { ID: string; Subject: string }[] };
+    const id = messages.find(({ Subject }) => subject.test(Subject))?.ID;
+    if (id === undefined) throw new Error("The email has not arrived");
+    const { Text } = (await (await fetch(`${MAILPIT}/api/v1/message/${id}`)).json()) as { Text: string };
+    const token = /https?:\/\/\S+#(\S+)/.exec(Text)?.[1];
+    if (token === undefined) throw new Error("No link in the email");
+    expect(Text).toContain(webOrigin);
+    return token;
+  }, WAIT);
+
+/** Confirm through the same public API that issued the link. */
+export async function signUpVerified(base = apiUrl) {
+  const user = await signUp(base);
+  const token = await tokenFor(user.email, /Confirm/);
+  const response = await user.call("POST", "/api/auth/verify-email", { token });
+  if (response.status !== 204) throw new Error(`Email not confirmed: ${await response.text()}`);
+  return user;
+}
 
 export type User = Awaited<ReturnType<typeof signUp>>;
 
@@ -109,20 +136,29 @@ export async function signUp(base = apiUrl) {
       return previewTicketResponseSchema.parse(await response.json()).url;
     },
 
-    /** Deploys, and returns every event until the stream ends. */
-    async deploy(projectId: string): Promise<{ jobId: string; events: DeployEvent[] }> {
+    async startDeploy(projectId: string) {
       const url = `/api/projects/${projectId}/deploy`;
       const response = await call("POST", url);
       if (response.status !== 202) throw new Error(`Not deployed: ${await response.text()}`);
       const { jobId } = deployResponseSchema.parse(await response.json());
-      const stream = await (await call("GET", `${url}/${jobId}/stream`)).text();
-      const events = stream.split("\n\n").flatMap((frame) => {
+      return jobId;
+    },
+
+    async followDeploy(projectId: string, jobId: string): Promise<DeployEvent[]> {
+      const response = await call("GET", `/api/projects/${projectId}/deploy/${jobId}/stream`);
+      if (!response.ok) throw new Error(`No deploy stream: ${await response.text()}`);
+      const stream = await response.text();
+      return stream.split("\n\n").flatMap((frame) => {
         const match = /^event: (.*)\ndata: (.*)$/.exec(frame);
         if (!match) return [];
         const data = JSON.parse(match[2] ?? "") as unknown;
         return [deployEventSchema.parse({ event: match[1], data })];
       });
-      return { jobId, events };
+    },
+
+    async deploy(projectId: string) {
+      const jobId = await this.startDeploy(projectId);
+      return { jobId, events: await this.followDeploy(projectId, jobId) };
     },
   };
 }

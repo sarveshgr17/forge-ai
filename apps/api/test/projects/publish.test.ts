@@ -125,6 +125,16 @@ it("does not wait for a runner that died", async () => {
   expect((await addFile(id, "index.html", "late")).statusCode).toBe(404);
 });
 
+it("measures the publish timeout from build start, not queue creation", async () => {
+  const { publish, state, app, call } = await start();
+  const id = await publish();
+  await call("GET", `/publications/${id}/files`);
+  await app.prisma.publication.update({ where: { id }, data: { createdAt: new Date(Date.now() - 11 * 60_000) } });
+  expect((await state()).latest?.status).toBe("BUILDING");
+  const over = (await call("POST", "/sandboxes/reconcile", { sessionIds: [id] })).json<{ over: string[] }>().over;
+  expect(over).toEqual([]);
+});
+
 it("takes the app offline, and brings it back at the same address", async () => {
   const { ada, url, goLive, visit, state } = await start();
   const { name } = await goLive();

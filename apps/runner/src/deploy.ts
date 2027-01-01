@@ -22,6 +22,13 @@ class NotAccepted extends Error {
   }
 }
 
+/** Reporting READY failed transiently after the sandbox was already running; do not destroy it. */
+class ReadyReportFailed extends Error {
+  constructor(cause: unknown) {
+    super("Could not report READY status", { cause });
+  }
+}
+
 /** First the route, so that nobody is sent to a sandbox that is half gone. */
 export async function removeSandbox(
   { provider, routes }: Pick<Deps, "provider" | "routes">,
@@ -40,6 +47,7 @@ export function createDeployer({ api, provider, routes, log }: Deps) {
   async function restart(
     { sessionId, slug }: DeployJob,
     report: (input: ReportStatusInput) => Promise<void>,
+    reportReady: () => Promise<void>,
   ): Promise<boolean> {
     try {
       if ((await routes.get(slug))?.sessionId !== sessionId) return false;
@@ -54,18 +62,36 @@ export function createDeployer({ api, provider, routes, log }: Deps) {
       log.warn({ err: error, sessionId }, "Could not reuse a sandbox; making a new one");
       return false;
     }
-    await report({ status: "READY" });
+    await reportReady();
     return true;
   }
 
-  return async (job: DeployJob): Promise<void> => {
-    const { sessionId, slug, endsBy } = job;
+  return async (job: DeployJob & { jobId: string }): Promise<void> => {
+    const { sessionId, slug, endsBy, jobId } = job;
     const report = async (input: ReportStatusInput) => {
       const { accepted, status } = await api.report(sessionId, input);
       if (!accepted) throw new NotAccepted(status);
     };
+    const reportReady = async () => {
+      // The API may already have committed READY. Repeat only this report, never provisioning.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const { accepted, status } = await api.report(sessionId, { status: "READY", jobId });
+          if (accepted || status === "READY") return;
+          if (status === "STOPPED" || status === "EXPIRED" || status === "FAILED") throw new NotAccepted(status);
+          return; // A newer job owns this sandbox.
+        } catch (error) {
+          if (error instanceof NotAccepted) throw error;
+          if (attempt === 1) continue;
+          await routes.deferReady(sessionId, jobId, new Date(endsBy)).catch((cause: unknown) => {
+            log.error({ err: cause, sessionId }, "Could not defer READY for reconciliation");
+          });
+          throw new ReadyReportFailed(error);
+        }
+      }
+    };
     try {
-      if (job.reuse && (await restart(job, report))) return;
+      if (job.reuse && (await restart(job, report, reportReady))) return;
       await report({ status: "PROVISIONING" });
       await provider.destroy(sessionId); // from a run that died
       const { ref, target } = await provider.create({ sessionId, slug });
@@ -77,9 +103,13 @@ export function createDeployer({ api, provider, routes, log }: Deps) {
       await provider.start(sessionId);
       await provider.waitUntilReady(sessionId);
       await routes.set(slug, { sessionId, target }, new Date(endsBy));
-      await report({ status: "READY" });
+      await reportReady();
     } catch (error) {
       if (error instanceof NotAccepted && error.status === "READY") return; // done before
+      if (error instanceof ReadyReportFailed) {
+        log.warn({ err: error.cause, sessionId }, "Sandbox is running, but reporting READY failed");
+        throw error.cause;
+      }
 
       await removeSandbox({ provider, routes }, { sessionId, slug }).catch((cause: unknown) => {
         log.error({ err: cause, sessionId }, "Could not clean up a deploy; reconciling will");

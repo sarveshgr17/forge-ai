@@ -23,6 +23,8 @@ export interface StripeBilling {
 const REQUEST_TIMEOUT_MS = 8000;
 /** Enough for two requests, and for waiting behind another transaction. */
 const TRANSACTION = { maxWait: 10_000, timeout: 30_000 };
+/** Deduplicates concurrent double-clicks without locking users out of a later retry. */
+const CHECKOUT_IDEMPOTENCY_WINDOW_MS = 60_000;
 
 /** No retries: a user can click again, and Stripe sends events again. */
 export function createStripeClient({ secretKey }: StripeConfig): Stripe {
@@ -147,14 +149,18 @@ export function createStripeBilling({
         throw new DomainError("ALREADY_SUBSCRIBED", "You already have a subscription");
       }
 
+      const idempotencyKey = `forge-checkout-${userId}-${String(Math.floor(Date.now() / CHECKOUT_IDEMPOTENCY_WINDOW_MS))}`;
       const { url } = await ask(
-        stripe.checkout.sessions.create({
-          mode: "subscription",
-          customer,
-          line_items: [{ price: proPriceId, quantity: 1 }],
-          success_url: `${page}?checkout=success`,
-          cancel_url: page,
-        }),
+        stripe.checkout.sessions.create(
+          {
+            mode: "subscription",
+            customer,
+            line_items: [{ price: proPriceId, quantity: 1 }],
+            success_url: `${page}?checkout=success`,
+            cancel_url: page,
+          },
+          { idempotencyKey },
+        ),
       );
       if (url === null) throw new Error("Stripe returned a checkout without a URL");
       return url;

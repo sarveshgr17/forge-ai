@@ -3,6 +3,10 @@ import type { Redis } from "ioredis";
 
 /** Where the preview proxy finds each sandbox. */
 export interface Routes {
+  /** Only for sandboxes that passed the readiness probe and have a route. */
+  deferReady: (sessionId: string, jobId: string, until: Date) => Promise<void>;
+  pendingReady: (sessionId: string) => Promise<string[]>;
+  clearReady: (sessionId: string, jobId: string) => Promise<void>;
   /**
    * The route also disappears by itself at `until`. Does nothing if a newer session has the
    * address, because all previews of a project share one (D103).
@@ -25,8 +29,18 @@ local old = redis.call("GET", KEYS[1])
 if old and cjson.decode(old).sessionId == ARGV[1] then redis.call("DEL", KEYS[1]) end
 return 1`;
 
+const pendingKey = (sessionId: string) => `forge:pending-ready:${sessionId}`;
+
 export function createRoutes(redis: Redis): Routes {
   return {
+    async deferReady(sessionId, jobId, until) {
+      const key = pendingKey(sessionId);
+      await redis.multi().sadd(key, jobId).pexpireat(key, until.getTime()).exec();
+    },
+    pendingReady: (sessionId) => redis.smembers(pendingKey(sessionId)),
+    async clearReady(sessionId, jobId) {
+      await redis.srem(pendingKey(sessionId), jobId);
+    },
     async set(slug, route, until) {
       const value = JSON.stringify(route);
       await redis.eval(SET, 1, previewRouteKey(slug), route.sessionId, value, until.getTime());

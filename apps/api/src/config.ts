@@ -1,4 +1,5 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
+import { isIP } from "node:net";
 import { z } from "zod";
 import type { MailConfig } from "./lib/mailer.ts";
 import type { S3Config } from "./lib/s3.ts";
@@ -30,6 +31,25 @@ const STRIPE_KEYS = ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRO_P
 const DRAIN_TIMEOUT_MS = 10_000;
 
 const isOrigin = (value: string) => URL.parse(value)?.origin === value;
+
+// Common multi-label public suffixes. A full Public Suffix List requires a dedicated library (e.g. tldts).
+const MULTI_PART_SUFFIXES = new Set([
+  "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "co.jp", "co.in", "com.br",
+  "github.io", "pages.dev", "vercel.app", "workers.dev", "netlify.app",
+]);
+
+const isLocalHost = (hostname: string) =>
+  hostname === "localhost" ||
+  hostname.endsWith(".localhost") ||
+  hostname.endsWith(".test") ||
+  isIP(hostname.replace(/^\[|\]$/g, "")) !== 0;
+
+function registrableDomain(hostname: string): string {
+  const labels = hostname.toLowerCase().split(".").filter(Boolean);
+  if (labels.length <= 2) return labels.join(".");
+  const lastTwo = labels.slice(-2).join(".");
+  return labels.slice(MULTI_PART_SUFFIXES.has(lastTwo) ? -3 : -2).join(".");
+}
 
 const envSchema = z.object({
   HOST: z.string().min(1).default("127.0.0.1"),
@@ -114,7 +134,35 @@ const envSchema = z.object({
   if ([env.INTERNAL_API_TOKEN, env.PREVIEW_API_TOKEN].includes(env.METRICS_TOKEN)) {
     refuse("METRICS_TOKEN", "Must differ from the other tokens");
   }
-  if (env.SITES_URL === env.PREVIEW_URL) refuse("SITES_URL", "Must differ from PREVIEW_URL");
+  const origins = [
+    ["WEB_ORIGIN", env.WEB_ORIGIN],
+    ["PREVIEW_URL", env.PREVIEW_URL],
+    ["SITES_URL", env.SITES_URL],
+  ] as const;
+  for (let i = 0; i < origins.length; i++) {
+    const first = origins[i];
+    if (!first) continue;
+    for (let j = i + 1; j < origins.length; j++) {
+      const second = origins[j];
+      if (!second) continue;
+      const [nameA, urlA] = first;
+      const [nameB, urlB] = second;
+      const parsedA = URL.parse(urlA);
+      const parsedB = URL.parse(urlB);
+      if (!parsedA || !parsedB) continue;
+      if (parsedA.origin === parsedB.origin) {
+        refuse(nameB, `Must differ from ${nameA}`);
+      } else if (parsedA.hostname.toLowerCase() === parsedB.hostname.toLowerCase()) {
+        refuse(nameB, `Must use a different hostname from ${nameA}`);
+      } else if (
+        !isLocalHost(parsedA.hostname) &&
+        !isLocalHost(parsedB.hostname) &&
+        registrableDomain(parsedA.hostname) === registrableDomain(parsedB.hostname)
+      ) {
+        refuse(nameB, `Must use a separate registrable domain (eTLD+1) from ${nameA}`);
+      }
+    }
+  }
   if (env.EMAIL_DISABLED === "false") {
     for (const name of ["SMTP_URL", "EMAIL_FROM"] as const) {
       if (env[name] === "") refuse(name, "Needed, unless EMAIL_DISABLED=true");

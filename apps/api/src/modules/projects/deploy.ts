@@ -58,6 +58,7 @@ export function registerDeployRoutes(app: FastifyInstance): void {
 
   app.post(DEPLOY, { config: { projectRole: "EDITOR" } }, async (request, reply) => {
     const { projectId, userId } = request;
+    await app.accounts.requireVerified(userId);
     const { jobId } = await sandboxes.deploy({ projectId, userId });
     reply.code(202);
     return { jobId } satisfies DeployResponse;

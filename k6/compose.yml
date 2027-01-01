@@ -23,6 +23,7 @@ services:
     depends_on:
       fake-gemini: { condition: service_healthy }
     environment:
+      EMAIL_DISABLED: "true"
       GOOGLE_GENERATIVE_AI_API_KEY: fake
       GOOGLE_GENERATIVE_AI_BASE_URL: http://fake-gemini:8080
 

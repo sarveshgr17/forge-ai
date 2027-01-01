@@ -61,6 +61,28 @@ it("refuses to publish apps where the previews are", () => {
   expect(() => loadConfig({ ...testEnv, SITES_URL: testEnv.PREVIEW_URL })).toThrow("SITES_URL");
 });
 
+it("refuses overlapping hostnames or shared registrable domains across web, preview, and sites", () => {
+  expect(() => loadConfig({ ...testEnv, PREVIEW_URL: testEnv.WEB_ORIGIN })).toThrow("PREVIEW_URL");
+  expect(() => loadConfig({ ...testEnv, SITES_URL: testEnv.WEB_ORIGIN })).toThrow("SITES_URL");
+  expect(() => loadConfig({ ...testEnv, SITES_URL: "https://preview.forge.test:8443" })).toThrow("SITES_URL");
+  expect(() =>
+    loadConfig({
+      ...testEnv,
+      WEB_ORIGIN: "https://staging.forge.example",
+      PREVIEW_URL: "https://preview.forge-staging.example",
+      SITES_URL: "https://apps.forge-staging.example",
+    }),
+  ).toThrow("eTLD+1");
+  expect(
+    loadConfig({
+      ...testEnv,
+      WEB_ORIGIN: "https://staging.forge.example",
+      PREVIEW_URL: "https://preview.forge-staging-usercontent.example",
+      SITES_URL: "https://forge-staging-apps.example",
+    }).sitesUrl,
+  ).toBe("https://forge-staging-apps.example");
+});
+
 it("refuses a preview URL with a path", () => {
   expect(() => loadConfig({ ...testEnv, PREVIEW_URL: "https://preview.test/x" })).toThrow("PREVIEW_URL");
 });

@@ -1,8 +1,6 @@
 # Forge.ai: Database Schema
 
-PostgreSQL 17 through Prisma 7.10.1. Ten models. Used from M2 onward (see `docs/PLAN.md`).
-
-**Checked so far:** `prisma validate` passes, and the generated SQL has all 19 foreign keys and 4 partial indexes. That SQL plus the CHECK block below ran on PGlite (in-process Postgres 19), where 66 accept, reject and delete cases passed. It has not run on Postgres 17 yet, because Docker is unavailable here; M2 does that.
+PostgreSQL 17 through Prisma 7.10.1. The schema has 17 models, 29 foreign keys and 5 partial indexes.
 
 ## `apps/api/prisma/schema.prisma`
 
@@ -439,88 +437,40 @@ model UnusedBlob {
 Prisma 7 reads the connection URL from here and does not load `.env` itself.
 
 ```ts
-import "dotenv/config";
+import { join } from "node:path";
+import { config } from "dotenv";
 import { defineConfig, env } from "prisma/config";
+
+// The only .env is at the repo root, but Prisma runs from apps/api.
+config({ path: join(import.meta.dirname, "../../.env"), quiet: true });
 
 export default defineConfig({
   schema: "prisma/schema.prisma",
   migrations: {
     path: "prisma/migrations",
-    seed: "tsx prisma/seed.ts",
   },
   datasource: { url: env("DATABASE_URL") },
 });
 ```
 
-At runtime the client needs a driver adapter: `new PrismaClient({ adapter: new PrismaPg({ connectionString }) })`.
+At runtime the client uses the `PrismaPg` driver adapter.
 
-## CHECK constraints (you paste this once, in M2)
+## CHECK constraints
 
-This schema cannot declare CHECK constraints, and your settings block me from editing migrations.
-
-1. I run `pnpm exec prisma migrate dev --name init --create-only`.
-2. You append this block to the end of `apps/api/prisma/migrations/<timestamp>_init/migration.sql`.
-3. I run `pnpm exec prisma migrate dev`, then `pnpm exec prisma generate`.
-
-If the paste is missed, `constraints.test.ts` fails.
-
-```sql
-ALTER TABLE "User"
-  ADD CONSTRAINT "User_email_check" CHECK ("email" = lower("email") AND "email" LIKE '_%@_%'),
-  ADD CONSTRAINT "User_name_check" CHECK (char_length("name") BETWEEN 1 AND 50);
-
-ALTER TABLE "RefreshToken"
-  ADD CONSTRAINT "RefreshToken_tokenHash_check" CHECK ("tokenHash" ~ '^[0-9a-f]{64}$'),
-  ADD CONSTRAINT "RefreshToken_expiresAt_check" CHECK ("expiresAt" > "createdAt"),
-  ADD CONSTRAINT "RefreshToken_replacedById_check" CHECK ("replacedById" <> "id");
-
-ALTER TABLE "Project"
-  ADD CONSTRAINT "Project_name_check" CHECK (char_length("name") BETWEEN 1 AND 100);
-
-ALTER TABLE "ProjectSnapshot"
-  ADD CONSTRAINT "ProjectSnapshot_version_check" CHECK ("version" >= 1),
-  ADD CONSTRAINT "ProjectSnapshot_parent_check" CHECK (("version" = 1) = ("parentId" IS NULL)),
-  ADD CONSTRAINT "ProjectSnapshot_restore_check" CHECK (("source" = 'RESTORE') = ("restoredFromId" IS NOT NULL));
-
-ALTER TABLE "SnapshotFile"
-  ADD CONSTRAINT "SnapshotFile_sha256_check" CHECK ("sha256" ~ '^[0-9a-f]{64}$'),
-  ADD CONSTRAINT "SnapshotFile_sizeBytes_check" CHECK ("sizeBytes" >= 0),
-  ADD CONSTRAINT "SnapshotFile_path_check" CHECK (
-    "path" <> ''
-    AND "path" !~ '(^|/)\.{0,2}(/|$)'
-    AND "path" !~ '[[:cntrl:]]'
-    AND position('\' in "path") = 0
-  );
-
-ALTER TABLE "ChatMessage"
-  ADD CONSTRAINT "ChatMessage_seq_check" CHECK ("seq" >= 1),
-  ADD CONSTRAINT "ChatMessage_content_check" CHECK ("role" <> 'USER' OR char_length("content") BETWEEN 1 AND 8000),
-  ADD CONSTRAINT "ChatMessage_user_fields_check" CHECK ("role" <> 'USER' OR ("snapshotId" IS NULL AND "toolCalls" IS NULL)),
-  ADD CONSTRAINT "ChatMessage_snapshot_check" CHECK ("snapshotId" IS NULL OR "status" = 'COMPLETED');
-
-ALTER TABLE "UsageLog"
-  ADD CONSTRAINT "UsageLog_reserved_check" CHECK ("reservedTokens" > 0),
-  ADD CONSTRAINT "UsageLog_tokens_check" CHECK ("promptTokens" >= 0 AND "completionTokens" >= 0 AND "thinkingTokens" >= 0),
-  ADD CONSTRAINT "UsageLog_charged_check" CHECK ("chargedTokens" = "promptTokens" + "completionTokens" + "thinkingTokens"),
-  ADD CONSTRAINT "UsageLog_settled_check" CHECK (("settledAt" IS NULL) = ("outcome" IS NULL));
-
-ALTER TABLE "SandboxSession"
-  ADD CONSTRAINT "SandboxSession_slug_check" CHECK ("slug" ~ '^[a-z0-9]{24}$'),
-  ADD CONSTRAINT "SandboxSession_ended_check" CHECK (("endedAt" IS NOT NULL) = ("status" IN ('FAILED', 'STOPPED', 'EXPIRED')));
-```
+The [SQL migrations](../apps/api/prisma/migrations) define the CHECK constraints that Prisma cannot express. The API's `constraints.test.ts` verifies them against Postgres.
 
 ## What happens on delete
 
 | Deleted | Removed with it | Kept |
 |---|---|---|
 | Project | Members, snapshots, files, messages, sandbox sessions, publications, and the data and accounts of its app | `UsageLog` rows, with `projectId` set to null, so deleting a project does not reset the quota |
-| User | Tokens, email tokens, memberships, subscription, usage | Snapshots and messages, with `authorId` set to null |
-| User who has any sandbox session | Refused by the database, so account deletion removes the sessions first | Everything |
+| Forge account | Refresh and email tokens, memberships, subscription, usage, solely owned projects and all sessions deployed by the user | Shared projects with files and history intact. Snapshot and message `authorId` and publication `userId` become null |
 | Account of an app's user | Their sessions and records | Nothing |
 | Snapshot in use as head, parent, restore source, message link or sandbox source | Refused by the database | Everything |
 
-- The API must stop a project's live sandbox **before** deleting the project, because the session row holds the container reference. The runner's reconcile job catches any that slip through.
-- Deleting an account deletes the projects that only this user owns. Those with another owner stay (D104).
+The API captures live session IDs and slugs before deleting a project. Deletion cascades to its sessions. After commit the API queues sandbox removal and the runner reconciles missed jobs (D41). Shared blobs are collected separately (D106).
+
+Account deletion follows the same sequence for solely owned projects. On surviving projects the API explicitly deletes the departing user's live and historical sessions before deleting the user because the deployer foreign key restricts deletion. Only live sessions need cleanup. Other members keep their previews and inherit no sessions (D114).
 
 ## Rules the database enforces
 
